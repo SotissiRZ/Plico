@@ -160,6 +160,9 @@
            padding: 10px 36px 10px 14px; box-shadow: 0 6px 20px rgba(0,0,0,.12); position: relative; }
   .toast button { position: absolute; top: 4px; right: 4px; border: none; background: none; padding: 4px 8px; }
   .warn { color: #9a6700; }
+  .uploads li { transition: opacity .4s; }
+  .uploads li.gone { opacity: 0; }
+  .uploads .close { border: none; background: none; padding: 0 6px; margin-left: 4px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -491,6 +494,14 @@ function renderDocuments() {
   });
 }
 
+// Résultat d'un envoi : un succès s'efface vite, une erreur reste le temps d'être lue.
+function finishUpload(line, html, lasting) {
+  line.innerHTML = html + `<button class="close" aria-label="Fermer" title="Fermer">✕</button>`;
+  const hide = () => { line.classList.add("gone"); setTimeout(() => line.remove(), 400); };
+  line.querySelector(".close").onclick = hide;
+  setTimeout(hide, lasting ? 15000 : 5000);
+}
+
 async function uploadFiles(files) {
   const projectId = state.project.id;  // fixé au départ, même si on change de projet entre-temps
   // Un fichier à la fois : l'OCR et les embeddings sont lents, inutile de surcharger.
@@ -499,25 +510,25 @@ async function uploadFiles(files) {
     line.innerHTML = `<span class="spinner"></span>${esc(file.name)} : lecture et indexation…`;
     $("#uploads")?.prepend(line);
     if (file.size > state.meta.max_upload_mb * 1024 * 1024) {
-      line.innerHTML = `<span class="err">✕ ${esc(file.name)} : fichier trop volumineux `
-        + `(${state.meta.max_upload_mb} Mo maximum).</span>`;
+      finishUpload(line, `<span class="err">✕ ${esc(file.name)} : fichier trop volumineux `
+        + `(${state.meta.max_upload_mb} Mo maximum).</span>`, true);
       continue;
     }
     if (file.size === 0) {  // téléchargement interrompu, fichier cloud non synchronisé…
-      line.innerHTML = `<span class="err">✕ ${esc(file.name)} : le fichier est vide (0 octet). `
-        + `Retélécharge-le ou vérifie qu'il s'ouvre sur ton ordinateur.</span>`;
+      finishUpload(line, `<span class="err">✕ ${esc(file.name)} : le fichier est vide (0 octet). `
+        + `Retélécharge-le ou vérifie qu'il s'ouvre sur ton ordinateur.</span>`, true);
       continue;
     }
     const formData = new FormData();
     formData.append("file", file);
     try {
       const r = await api(`/api/projects/${projectId}/documents`, {method: "POST", body: formData});
-      line.innerHTML = `<span class="ok">✓</span> ${esc(r.filename)} : ${r.pages} pages`
+      finishUpload(line, `<span class="ok">✓</span> ${esc(r.filename)} : ${r.pages} pages`
         + (r.ocr_pages ? ` (${r.ocr_pages} lues par OCR)` : "") + `, ${r.chunks} morceaux`
         + (r.unreadable_pages ? ` <span class="warn">— ⚠ ${r.unreadable_pages} page(s) scannée(s) `
-           + `non lue(s) : l'OCR (Tesseract) n'est pas installé.</span>` : "");
+           + `non lue(s) : l'OCR (Tesseract) n'est pas installé.</span>` : ""), r.unreadable_pages > 0);
     } catch (error) {
-      line.innerHTML = `<span class="err">✕ ${esc(file.name)} : ${esc(error.message)}</span>`;
+      finishUpload(line, `<span class="err">✕ ${esc(file.name)} : ${esc(error.message)}</span>`, true);
     }
     await loadProjects();
     if (state.project?.id === projectId) {
