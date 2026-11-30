@@ -12,10 +12,23 @@ Assistant pour analyser des appels d'offres, côté soumissionnaire comme côté
 - Vérification automatique des chiffres et dates de chaque réponse dans la source citée
 - Interface web locale : liste des projets, création et suivi, documents par projet, questions, sources cliquables
 - Réponse rédigée par Gemini à partir des seuls passages retrouvés, avec citations [n] vers fichier et page
+- Gestion des erreurs : messages clairs en français (fichier invalide, Gemini indisponible, base arrêtée…), sans jamais exposer de détail interne
+
+## Feuille de route
+
+Le projet sert aussi à apprendre l'IA agentique : il est construit étape par étape.
+
+| Étape | Contenu | État |
+| --- | --- | --- |
+| 1. Projets | Un appel d'offres = un projet, documents et questions cloisonnés | Fait |
+| 2. Fiche de synthèse | Extraction structurée (objet, lots, cautions, date limite, pièces, critères), chaque champ cité et vérifié | À faire |
+| 3. Agent | Boucle agentique avec appel d'outils (Gemini function calling), étapes visibles | À faire |
+| 4. Actions | Checklist, rappels d'échéances, rédaction de documents, go / no-go, avec validation humaine | À faire |
+| 5. Mise en ligne | Comptes, traitement en arrière-plan, stockage, hébergement, quotas, confidentialité | À faire |
 
 ## Installation
 
-Prérequis : Python 3.11+, Docker et Tesseract avec la langue française.
+Prérequis : Python 3.11+ et Docker. Facultatif : Tesseract avec la langue française, pour lire les pages scannées (sans lui, ces pages sont signalées et ignorées).
 
 ```bash
 python -m venv .venv
@@ -35,7 +48,7 @@ python -m ao_rag init-db
 python -m ao_rag serve
 ```
 
-Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents, puis pose tes questions dans l'onglet Questions. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. Le mode « Passages seuls » affiche la recherche brute, sans appel au modèle de génération.
+Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier), puis pose tes questions dans l'onglet Questions. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. Le mode « Passages seuls » affiche la recherche brute, sans appel au modèle de génération.
 
 ### Ligne de commande
 
@@ -94,4 +107,4 @@ Les appels à Gemini sont relancés automatiquement sur les erreurs temporaires.
 - **Réponse ancrée** : le modèle ne reçoit que les passages retrouvés, numérotés ; il doit citer [n] et dire qu'il ne sait pas si l'information n'y est pas. Seules les sources réellement citées sont affichées.
 - **Température basse et réflexion légère** : on veut recopier fidèlement montants et dates, pas de créativité. Le modèle se change via `GENERATION_MODEL`.
 - **Vérification sans IA des chiffres et dates** : chaque montant, nombre, pourcentage, date et heure de la réponse est recherché dans le passage cité, en tolérant les écritures équivalentes (« 25 000 » = « 25.000,00 », « 15/12/2026 » = « 15 décembre 2026 », « 10h00 » = « 10 heures », « 3 » = « trois »). Statuts : vérifié, présent dans une autre source (citation fausse), sans citation, introuvable. Elle détecte une valeur mal recopiée ou mal citée, mais pas une valeur juste attribuée au mauvais lot : la lecture du passage reste nécessaire.
-- **Modèle de secours** : si le modèle principal est surchargé (503) après 2 tentatives, la question part sur `GENERATION_FALLBACK_MODEL` (`gemini-3.5-flash-lite` : capacité séparée, réponse en ~1 s), et le principal est évité pendant 10 minutes. Chaque appel est limité à 25 s.
+- **Modèle de secours** : si le modèle principal est surchargé (503) ou trop lent, la question part aussitôt sur `GENERATION_FALLBACK_MODEL` (`gemini-3.5-flash-lite` : capacité séparée, réponse en ~1 s), et le principal est évité pendant 10 minutes. Chaque appel est limité à 25 s.
