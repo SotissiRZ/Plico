@@ -10,17 +10,20 @@ try:  # le SDK google-genai 3.x passe par httpx2, les versions précédentes par
     import httpx2
 
     TIMEOUT_ERRORS: tuple[type[Exception], ...] = (httpx.TimeoutException, httpx2.TimeoutException)
+    # Coupure réseau, connexion refusée ou interrompue (inclut les délais dépassés).
+    NETWORK_ERRORS: tuple[type[Exception], ...] = (httpx.TransportError, httpx2.TransportError)
 except ImportError:
     TIMEOUT_ERRORS = (httpx.TimeoutException,)
-TEMPORARY_ERRORS = (errors.APIError, *TIMEOUT_ERRORS)
+    NETWORK_ERRORS = (httpx.TransportError,)
+TEMPORARY_ERRORS = (errors.APIError, *NETWORK_ERRORS)
 
 MAX_ATTEMPTS = 5
 T = TypeVar("T")
 
 
 def is_temporary(error: Exception) -> bool:
-    """Quota (429), panne ou surcharge serveur (5xx), ou délai dépassé."""
-    if isinstance(error, TIMEOUT_ERRORS):
+    """Quota (429), panne ou surcharge serveur (5xx), délai dépassé ou coupure réseau."""
+    if isinstance(error, NETWORK_ERRORS):
         return True
     return isinstance(error, errors.APIError) and (error.code == 429 or error.code >= 500)
 

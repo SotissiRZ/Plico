@@ -1,10 +1,15 @@
 """Lecture des PDF, page par page, avec OCR pour les pages scannées."""
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
 import pymupdf
 import pytesseract
 from PIL import Image
+
+from ao_rag.errors import InvalidDocument
+
+log = logging.getLogger(__name__)
 
 # En dessous de ce nombre de caractères, on considère que la page est une image.
 MIN_TEXT_CHARS = 40
@@ -17,6 +22,7 @@ class Page:
     number: int  # commence à 1, comme dans un lecteur PDF
     text: str
     ocr: bool
+    unreadable: bool = False  # page scannée qu'on n'a pas pu lire (OCR indisponible)
 
 
 def _ocr_page(page: pymupdf.Page) -> str:
@@ -25,13 +31,45 @@ def _ocr_page(page: pymupdf.Page) -> str:
     return pytesseract.image_to_string(image, lang=OCR_LANG)
 
 
+def _open(path: Path) -> pymupdf.Document:
+    if not path.is_file():
+        raise InvalidDocument(f"Fichier introuvable : {path.name}")
+    if path.stat().st_size == 0:
+        raise InvalidDocument("Le fichier est vide (0 octet) : retélécharge-le.")
+    try:
+        # Ouvert depuis la mémoire : sous Windows, un échec d'ouverture laissait le fichier
+        # verrouillé, ce qui empêchait ensuite de le supprimer.
+        document = pymupdf.open(stream=path.read_bytes(), filetype="pdf")
+    except (pymupdf.FileDataError, RuntimeError) as error:
+        log.info("PDF illisible %s : %s", path.name, error)
+        raise InvalidDocument(
+            "Ce fichier n'est pas un PDF valide ou il est endommagé."
+        ) from error
+    if document.needs_pass:
+        document.close()
+        raise InvalidDocument(
+            "Ce PDF est protégé par un mot de passe : enregistre une copie sans mot de passe "
+            "puis réessaie."
+        )
+    return document
+
+
 def read_pdf(path: str | Path) -> list[Page]:
     pages: list[Page] = []
-    with pymupdf.open(path) as document:
+    ocr_available = True  # on n'essaie plus l'OCR après un premier échec
+    with _open(Path(path)) as document:
         for index, page in enumerate(document, start=1):
             text = page.get_text("text").strip()
-            used_ocr = len(text) < MIN_TEXT_CHARS
-            if used_ocr:
-                text = _ocr_page(page).strip()
-            pages.append(Page(number=index, text=text, ocr=used_ocr))
+            used_ocr = unreadable = False
+            if len(text) < MIN_TEXT_CHARS:
+                if ocr_available:
+                    try:
+                        text = _ocr_page(page).strip()
+                        used_ocr = True
+                    except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError) as error:
+                        # Sans OCR, on garde les pages lisibles au lieu de tout refuser.
+                        log.warning("OCR indisponible, pages scannées ignorées : %s", error)
+                        ocr_available = False
+                unreadable = not used_ocr
+            pages.append(Page(number=index, text=text, ocr=used_ocr, unreadable=unreadable))
     return pages

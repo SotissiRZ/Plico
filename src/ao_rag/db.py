@@ -19,10 +19,12 @@ STATUSES = {
     "acheteur": ["en_redaction", "publie", "analyse_des_offres", "attribue", "annule"],
 }
 PROJECT_FIELDS = ("name", "role", "status", "reference", "organization", "deadline", "notes")
+CONNECT_TIMEOUT_SECONDS = 5
 
 
 def connect(database_url: str) -> psycopg.Connection:
-    connection = psycopg.connect(database_url)
+    # Sans délai maximal, une base arrêtée peut bloquer plus de 40 s sous Windows.
+    connection = psycopg.connect(database_url, connect_timeout=CONNECT_TIMEOUT_SECONDS)
     connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
     # Filtrer par projet après une recherche HNSW peut laisser trop peu de résultats :
     # le parcours itératif (pgvector >= 0.8) continue jusqu'à en trouver assez.

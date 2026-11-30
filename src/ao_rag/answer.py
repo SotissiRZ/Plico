@@ -10,6 +10,7 @@ from google import genai
 from google.genai import types
 
 from ao_rag.embeddings import Embedder
+from ao_rag.errors import ServiceUnavailable
 from ao_rag.retrieve import SearchResult, hybrid_search
 from ao_rag.retry import TEMPORARY_ERRORS, is_temporary, with_retry
 from ao_rag.verify import Check, verify_answer
@@ -21,7 +22,7 @@ REQUEST_TIMEOUT_SECONDS = 25
 SKIP_PRIMARY_SECONDS = 600
 
 
-class GenerationUnavailable(RuntimeError):
+class GenerationUnavailable(ServiceUnavailable):
     """Aucun modèle de génération n'a répondu."""
 
 NOT_FOUND = "Je ne trouve pas cette information dans les documents indexés."

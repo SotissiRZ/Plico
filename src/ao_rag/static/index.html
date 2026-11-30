@@ -153,9 +153,17 @@
   .role-choice label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
   .role-choice b { display: block; }
   .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+  /* --- Notifications d'erreur --- */
+  .toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px;
+            z-index: 100; max-width: min(420px, calc(100vw - 32px)); }
+  .toast { background: #fdf1f1; border: 1px solid #f0c4c4; color: var(--danger); border-radius: 10px;
+           padding: 10px 36px 10px 14px; box-shadow: 0 6px 20px rgba(0,0,0,.12); position: relative; }
+  .toast button { position: absolute; top: 4px; right: 4px; border: none; background: none; padding: 4px 8px; }
+  .warn { color: #9a6700; }
 </style>
 </head>
 <body>
+<div class="toasts" id="toasts" role="alert" aria-live="assertive"></div>
 <div class="app">
   <aside class="sidebar">
     <div class="brand">Assistant appels d'offres<small>Analyse de dossiers, réponses sourcées</small></div>
@@ -225,14 +233,33 @@ async function api(path, options = {}) {
     options = {...options, body: JSON.stringify(options.json),
                headers: {"Content-Type": "application/json"}};
   }
-  const response = await fetch(path, options);
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {  // le serveur est arrêté ou la connexion est coupée
+    throw new Error("Le serveur ne répond pas : vérifie qu'il est lancé (python -m ao_rag serve).");
+  }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const detail = Array.isArray(body.detail) ? body.detail.map((d) => d.msg).join(", ") : body.detail;
-    throw new Error(detail || `Erreur ${response.status}`);
+    // Le serveur renvoie toujours {"detail": "message lisible"} ; sinon, message générique.
+    const detail = typeof body.detail === "string" ? body.detail : null;
+    throw new Error(detail || `Erreur inattendue du serveur (code ${response.status}).`);
   }
   return body;
 }
+
+// Erreur d'une action ponctuelle (supprimer, enregistrer…) : notification qui disparaît seule.
+function showError(message) {
+  const toast = document.createElement("div");
+  toast.className = "toast";
+  toast.innerHTML = `${esc(message)}<button aria-label="Fermer">✕</button>`;
+  toast.querySelector("button").onclick = () => toast.remove();
+  $("#toasts").append(toast);
+  setTimeout(() => toast.remove(), 10000);
+}
+// Filet de sécurité : aucune erreur ne doit passer inaperçue.
+window.addEventListener("unhandledrejection", (e) => showError(e.reason?.message || String(e.reason)));
+window.addEventListener("error", (e) => showError(`Erreur dans la page : ${e.message}`));
 
 // --- Dates ------------------------------------------------------------------
 function formatDate(iso) {
@@ -356,7 +383,7 @@ async function updateProject(fields) {
     state.project = await api(`/api/projects/${state.project.id}`, {method: "PATCH", json: fields});
     await loadProjects();
     renderProject();
-  } catch (error) { alert(error.message); }
+  } catch (error) { showError(error.message); }
 }
 
 async function deleteProject() {
@@ -369,7 +396,7 @@ async function deleteProject() {
     await loadProjects();
     location.hash = "";
     render();
-  } catch (error) { alert(error.message); }
+  } catch (error) { showError(error.message); }
 }
 
 // --- Fenêtre créer / modifier ------------------------------------------------
@@ -422,7 +449,7 @@ form.addEventListener("submit", async (e) => {
     await loadProjects();
     if (editing) { state.project = saved; renderProject(); }
     else location.hash = `#/p/${saved.id}/documents`;
-  } catch (error) { alert(error.message); }
+  } catch (error) { showError(error.message); }
   finally { $("#dialog-submit").disabled = false; }
 });
 
@@ -459,7 +486,7 @@ function renderDocuments() {
     if (!id) return;
     const doc = state.documents.find((d) => d.id === Number(id));
     if (!confirm(`Supprimer « ${doc?.filename} » de ce projet ?`)) return;
-    try { await api(`/api/documents/${id}`, {method: "DELETE"}); } catch (error) { alert(error.message); }
+    try { await api(`/api/documents/${id}`, {method: "DELETE"}); } catch (error) { showError(error.message); }
     await Promise.all([loadProjects(), render()]);
   });
 }
@@ -471,6 +498,11 @@ async function uploadFiles(files) {
     const line = document.createElement("li");
     line.innerHTML = `<span class="spinner"></span>${esc(file.name)} : lecture et indexation…`;
     $("#uploads")?.prepend(line);
+    if (file.size > state.meta.max_upload_mb * 1024 * 1024) {
+      line.innerHTML = `<span class="err">✕ ${esc(file.name)} : fichier trop volumineux `
+        + `(${state.meta.max_upload_mb} Mo maximum).</span>`;
+      continue;
+    }
     if (file.size === 0) {  // téléchargement interrompu, fichier cloud non synchronisé…
       line.innerHTML = `<span class="err">✕ ${esc(file.name)} : le fichier est vide (0 octet). `
         + `Retélécharge-le ou vérifie qu'il s'ouvre sur ton ordinateur.</span>`;
@@ -481,7 +513,9 @@ async function uploadFiles(files) {
     try {
       const r = await api(`/api/projects/${projectId}/documents`, {method: "POST", body: formData});
       line.innerHTML = `<span class="ok">✓</span> ${esc(r.filename)} : ${r.pages} pages`
-        + (r.ocr_pages ? ` (${r.ocr_pages} lues par OCR)` : "") + `, ${r.chunks} morceaux`;
+        + (r.ocr_pages ? ` (${r.ocr_pages} lues par OCR)` : "") + `, ${r.chunks} morceaux`
+        + (r.unreadable_pages ? ` <span class="warn">— ⚠ ${r.unreadable_pages} page(s) scannée(s) `
+           + `non lue(s) : l'OCR (Tesseract) n'est pas installé.</span>` : "");
     } catch (error) {
       line.innerHTML = `<span class="err">✕ ${esc(file.name)} : ${esc(error.message)}</span>`;
     }

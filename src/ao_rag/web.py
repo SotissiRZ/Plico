@@ -1,6 +1,8 @@
 """Interface web locale : projets, documents, recherche et questions."""
+import logging
 import shutil
 import tempfile
+import uuid
 from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import datetime
@@ -8,21 +10,54 @@ from pathlib import Path
 from typing import Literal
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from google.genai import errors as genai_errors
 from pydantic import BaseModel, Field
 
 from ao_rag import db as store
-from ao_rag.answer import GenerationUnavailable, Generator, GeminiGenerator, answer_question
+from ao_rag.answer import Generator, GeminiGenerator, answer_question
 from ao_rag.config import Settings, load_settings
 from ao_rag.embeddings import Embedder, GeminiEmbedder
+from ao_rag.errors import AppError, explain
 from ao_rag.ingest import ingest_pdf
 from ao_rag.retrieve import hybrid_search
+from ao_rag.retry import NETWORK_ERRORS
 
+log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_PDF_DIR = Path("data/pdfs")
+MAX_UPLOAD_MB = 50
 Role = Literal["soumissionnaire", "acheteur"]
+
+# Libellés des champs et traduction des erreurs de validation de Pydantic (en anglais).
+FIELD_LABELS = {
+    "name": "Nom", "role": "Rôle", "status": "Statut", "reference": "Référence",
+    "organization": "Maître d'ouvrage", "deadline": "Date limite", "notes": "Notes",
+    "query": "Question", "k": "Nombre de passages", "document_id": "Document", "file": "Fichier",
+}
+
+
+def _validation_message(error: dict) -> str:
+    field = FIELD_LABELS.get(str(error["loc"][-1]), str(error["loc"][-1]))
+    context = error.get("ctx") or {}
+    kind = error["type"]
+    if kind == "missing":
+        return f"{field} : champ obligatoire"
+    if kind == "string_too_short":
+        return f"{field} : ne peut pas être vide"
+    if kind == "string_too_long":
+        return f"{field} : trop long ({context.get('max_length')} caractères maximum)"
+    if kind.startswith(("datetime", "date")):
+        return f"{field} : date invalide"
+    if kind in ("int_parsing", "int_type"):
+        return f"{field} : nombre entier attendu"
+    if kind in ("greater_than_equal", "less_than_equal"):
+        return f"{field} : valeur hors limites"
+    if kind == "literal_error":
+        return f"{field} : valeur non autorisée"
+    return f"{field} : valeur invalide"
 
 
 class ProjectCreate(BaseModel):
@@ -104,13 +139,33 @@ def create_app(
         if status is not None and status not in store.STATUSES[role]:
             raise HTTPException(422, f"Statut « {status} » impossible pour le rôle « {role} »")
 
-    @app.exception_handler(genai_errors.APIError)
-    def gemini_error(_request, error: genai_errors.APIError):
-        return JSONResponse({"detail": f"Erreur Gemini ({error.code}) : {error.message}"}, 502)
+    # --- Erreurs : toujours une réponse JSON {"detail": message lisible} -----------
 
-    @app.exception_handler(GenerationUnavailable)
-    def generation_unavailable(_request, error: GenerationUnavailable):
-        return JSONResponse({"detail": str(error)}, 503)
+    def known_error(_request: Request, error: Exception) -> JSONResponse:
+        app_error = explain(error)
+        log.warning("%s : %s", type(error).__name__, error)
+        return JSONResponse({"detail": str(app_error)}, app_error.status)
+
+    # Erreurs prévues : métier, base de données arrêtée, Gemini (quota, clé, panne, réseau).
+    for error_class in (AppError, psycopg.OperationalError, genai_errors.APIError, *NETWORK_ERRORS):
+        app.add_exception_handler(error_class, known_error)
+
+    @app.exception_handler(RequestValidationError)
+    def invalid_request(_request: Request, error: RequestValidationError) -> JSONResponse:
+        messages = [_validation_message(e) for e in error.errors()]
+        return JSONResponse({"detail": " ; ".join(messages), "errors": messages}, 422)
+
+    @app.exception_handler(Exception)
+    def unexpected_error(_request: Request, error: Exception) -> JSONResponse:
+        # Un bug : le détail technique va dans le journal, l'utilisateur reçoit une
+        # référence pour le retrouver, jamais une trace interne (chemins, SQL…).
+        reference = uuid.uuid4().hex[:8]
+        log.error("Erreur inattendue [%s]", reference, exc_info=error)
+        return JSONResponse(
+            {"detail": f"Erreur inattendue du serveur (référence {reference}). "
+                       "Réessaie ; si elle persiste, le détail est dans le journal du serveur."},
+            500,
+        )
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
@@ -118,7 +173,7 @@ def create_app(
 
     @app.get("/api/meta")
     def meta() -> dict:
-        return {"roles": store.ROLES, "statuses": store.STATUSES}
+        return {"roles": store.ROLES, "statuses": store.STATUSES, "max_upload_mb": MAX_UPLOAD_MB}
 
     # --- Projets -----------------------------------------------------------------
 
@@ -175,18 +230,16 @@ def create_app(
         target_dir = pdf_dir / str(project["id"])
         target_dir.mkdir(parents=True, exist_ok=True)
         # Écriture dans un fichier temporaire : un PDF illisible ne remplace pas un PDF existant.
+        # Les erreurs (fichier vide, corrompu, Gemini…) remontent aux gestionnaires ci-dessus.
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp) / filename
+            limit = MAX_UPLOAD_MB * 1024 * 1024
             with tmp_path.open("wb") as out:
-                shutil.copyfileobj(file.file, out)
-            if tmp_path.stat().st_size == 0:
-                raise HTTPException(400, "Le fichier est vide (0 octet) : retélécharge-le.")
-            try:
-                result = ingest_pdf(connection, tmp_path, embedder, project["id"])
-            except ValueError as error:
-                raise HTTPException(422, str(error)) from error
-            except RuntimeError as error:  # PDF corrompu (PyMuPDF)
-                raise HTTPException(422, f"PDF illisible : {error}") from error
+                while block := file.file.read(1024 * 1024):
+                    if out.tell() + len(block) > limit:
+                        raise HTTPException(413, f"Fichier trop volumineux ({MAX_UPLOAD_MB} Mo maximum)")
+                    out.write(block)
+            result = ingest_pdf(connection, tmp_path, embedder, project["id"])
             shutil.move(tmp_path, target_dir / filename)
         return result
 

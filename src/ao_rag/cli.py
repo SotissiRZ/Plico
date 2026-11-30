@@ -1,10 +1,12 @@
 import argparse
+import logging
 from pathlib import Path
 
-from ao_rag.answer import GenerationUnavailable, GeminiGenerator, answer_question
+from ao_rag.answer import GeminiGenerator, answer_question
 from ao_rag.config import load_settings
-from ao_rag.db import ROLES, connect, create_project, init_schema, list_projects
+from ao_rag.db import ROLES, connect, create_project, get_project, init_schema, list_projects
 from ao_rag.embeddings import GeminiEmbedder
+from ao_rag.errors import AppError, explain
 from ao_rag.ingest import ingest_pdf
 from ao_rag.retrieve import hybrid_search
 from ao_rag.verify import STATUS_LABELS
@@ -19,6 +21,18 @@ def pdf_paths(inputs: list[str]) -> list[Path]:
 
 
 def main() -> None:
+    try:
+        run()
+    except KeyboardInterrupt:
+        raise SystemExit("Interrompu.") from None
+    except Exception as error:
+        app_error = explain(error)
+        if app_error is None:
+            raise  # bug : on garde la trace complète pour le corriger
+        raise SystemExit(f"Erreur : {app_error}") from None
+
+
+def run() -> None:
     parser = argparse.ArgumentParser(prog="ao_rag")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-db", help="Crée ou met à jour les tables")
@@ -50,6 +64,7 @@ def main() -> None:
 
         from ao_rag.web import create_app
 
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
         print(f"Interface : http://127.0.0.1:{args.port}")
         uvicorn.run(create_app(), host="127.0.0.1", port=args.port)
         return
@@ -73,27 +88,39 @@ def main() -> None:
             print(f"Projet {project['id']} créé : {project['name']}")
             return
 
-        embedder = GeminiEmbedder(
-            settings.gemini_api_key, settings.embedding_model, settings.embedding_dim
-        )
+        if args.project is not None and get_project(connection, args.project) is None:
+            raise AppError(f"Projet {args.project} introuvable : liste-les avec « projects ».")
+        try:
+            embedder = GeminiEmbedder(
+                settings.gemini_api_key, settings.embedding_model, settings.embedding_dim
+            )
+        except ValueError as error:  # clé absente
+            raise AppError(str(error)) from error
         if args.command == "ingest":
+            failures = 0
             for path in pdf_paths(args.paths):
-                result = ingest_pdf(connection, path, embedder, args.project)
+                try:
+                    result = ingest_pdf(connection, path, embedder, args.project)
+                except AppError as error:  # un fichier raté n'arrête pas les suivants
+                    failures += 1
+                    print(f"✕ {path.name} : {error}")
+                    continue
+                skipped = result["unreadable_pages"]
                 print(
                     f"{result['filename']} : {result['pages']} pages "
                     f"({result['ocr_pages']} OCR), {result['chunks']} morceaux"
+                    + (f" — ⚠ {skipped} page(s) scannée(s) non lue(s), OCR absent" if skipped else "")
                 )
+            if failures:
+                raise SystemExit(f"{failures} fichier(s) non indexé(s).")
         elif args.command == "ask":
             generator = GeminiGenerator(
                 settings.gemini_api_key, settings.generation_model, settings.fallback_model
             )
-            try:
-                answer = answer_question(
-                    connection, args.question, embedder, generator,
-                    args.k, args.document_id, args.project,
-                )
-            except GenerationUnavailable as error:
-                raise SystemExit(str(error)) from error
+            answer = answer_question(
+                connection, args.question, embedder, generator,
+                args.k, args.document_id, args.project,
+            )
             print(answer.text)
             if answer.cited:
                 print("\nSources :")

@@ -66,7 +66,23 @@ docker compose exec db psql -U ao -c "CREATE DATABASE ao_test"
 TEST_DATABASE_URL=postgresql://ao:ao@localhost:5433/ao_test pytest
 ```
 
-Ces tests n'appellent pas Gemini : ils utilisent de faux modèles locaux. Il supprime les tables de cette base : utilise une base dédiée aux tests.
+Ces tests n'appellent pas Gemini : ils utilisent de faux modèles locaux. Ils suppriment les tables de cette base : utilise une base dédiée aux tests. Le test d'OCR est ignoré si Tesseract n'est pas installé.
+
+## Gestion des erreurs
+
+Toutes les erreurs passent par `ao_rag/errors.py`, qui les traduit en un message clair, le même dans l'interface et en ligne de commande :
+
+| Situation | Code HTTP | Ce que voit l'utilisateur |
+|---|---|---|
+| Fichier vide, corrompu, protégé par mot de passe, > 50 Mo | 422 / 413 | La cause et quoi faire |
+| PDF scanné sans Tesseract | 200 ou 422 | Les pages lisibles sont indexées, les pages scannées signalées |
+| Saisie invalide | 422 | Message en français par champ |
+| Quota Gemini, Gemini en panne, pas d'internet | 503 | Réessayer plus tard |
+| Clé Gemini refusée | 502 | Vérifier `GEMINI_API_KEY` |
+| Base de données arrêtée (abandon après 5 s) | 503 | `docker compose up -d` |
+| Bug | 500 | Message générique avec une référence ; la trace complète est dans le journal du serveur |
+
+Les appels à Gemini sont relancés automatiquement sur les erreurs temporaires. Les embeddings sont calculés avant toute écriture : un envoi qui échoue ne laisse rien à moitié enregistré.
 
 ## Choix techniques
 

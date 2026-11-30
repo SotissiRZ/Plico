@@ -4,6 +4,7 @@ import os
 import re
 
 import pymupdf
+import pytesseract
 import pytest
 
 from ao_rag.chunking import MAX_CHARS, chunk_pages
@@ -54,6 +55,15 @@ def test_read_pdf_keeps_page_numbers(sample_pdf):
     assert not any(page.ocr for page in pages)
 
 
+def _tesseract_installed() -> bool:
+    try:
+        pytesseract.get_tesseract_version()
+        return True
+    except pytesseract.TesseractNotFoundError:
+        return False
+
+
+@pytest.mark.skipif(not _tesseract_installed(), reason="Tesseract (OCR) n'est pas installé")
 def test_scanned_page_uses_ocr(tmp_path):
     text_pdf = pymupdf.open()
     page = text_pdf.new_page()
@@ -293,7 +303,10 @@ def test_web_upload_ask_and_delete_inside_a_project(sample_pdf, tmp_path):
     bad = client.post(f"/api/projects/{pid}/documents", files={"file": ("x.txt", b"hello")})
     assert bad.status_code == 400
     empty_pdf = client.post(f"/api/projects/{pid}/documents", files={"file": ("vide.pdf", b"")})
-    assert empty_pdf.status_code == 400 and "vide" in empty_pdf.json()["detail"]
+    assert empty_pdf.status_code == 422 and "vide" in empty_pdf.json()["detail"]
+    broken = client.post(f"/api/projects/{pid}/documents", files={"file": ("x.pdf", b"pas un pdf")})
+    assert broken.status_code == 422 and "endommagé" in broken.json()["detail"]
+    assert "Temp" not in broken.json()["detail"]  # aucun chemin interne n'est divulgué
     assert client.delete(f"/api/documents/{document_id}").status_code == 200
     assert client.get(f"/api/projects/{pid}/documents").json() == []
     assert not (pdf_dir / str(pid) / "rc.pdf").exists()
@@ -402,3 +415,129 @@ def test_verify_flags_altered_values_and_wrong_citations():
 def test_verify_ignores_citation_markers_and_reads_trailing_citation():
     assert _statuses("Caution de 25 000 dirhams. [1]") == [("25 000", "ok")]
     assert _statuses("Je ne trouve pas cette information [2].") == []
+
+
+# --- Gestion des erreurs -----------------------------------------------------------
+
+import httpx2
+import psycopg
+import pytesseract
+from google.genai import errors as genai_errors
+
+from ao_rag import pdf as pdf_module
+from ao_rag.errors import InvalidDocument, ServiceUnavailable, explain
+
+
+def _image_page(document, text):
+    """Ajoute une page « scannée » : le texte n'existe que sous forme d'image."""
+    source = pymupdf.open()
+    page = source.new_page()
+    page.insert_textbox(pymupdf.Rect(50, 50, 550, 300), text, fontsize=24)
+    target = document.new_page()
+    target.insert_image(target.rect, pixmap=page.get_pixmap(dpi=100))
+
+
+def test_scanned_pages_without_tesseract_are_reported_not_crashing(tmp_path, monkeypatch):
+    def no_tesseract(_page):
+        raise pytesseract.TesseractNotFoundError()
+
+    monkeypatch.setattr(pdf_module, "_ocr_page", no_tesseract)
+    mixed = pymupdf.open()
+    mixed.new_page().insert_textbox(pymupdf.Rect(50, 50, 550, 300), PAGES[1], fontsize=12)
+    _image_page(mixed, "PAGE SCANNEE")
+    mixed_path = tmp_path / "mixte.pdf"
+    mixed.save(mixed_path)
+    pages = read_pdf(mixed_path)
+    assert [(p.ocr, p.unreadable) for p in pages] == [(False, False), (False, True)]
+    assert "25 000" in pages[0].text  # la page lisible est gardée
+
+    scanned = pymupdf.open()
+    _image_page(scanned, "PAGE SCANNEE")
+    scanned_path = tmp_path / "scan.pdf"
+    scanned.save(scanned_path)
+    # Erreur levée avant tout accès à la base : pas besoin de connexion.
+    with pytest.raises(InvalidDocument, match="OCR"):
+        ingest_pdf(None, scanned_path, HashEmbedder(), project_id=1)
+
+
+def test_read_pdf_rejects_bad_files_with_clear_messages(tmp_path):
+    empty = tmp_path / "vide.pdf"
+    empty.write_bytes(b"")
+    garbage = tmp_path / "faux.pdf"
+    garbage.write_bytes(b"ceci n'est pas un pdf")
+    protected = tmp_path / "protege.pdf"
+    document = pymupdf.open()
+    document.new_page().insert_text((72, 72), "secret")
+    document.save(protected, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="x", owner_pw="y")
+
+    for path, expected in [(empty, "vide"), (garbage, "endommagé"), (protected, "mot de passe"),
+                           (tmp_path / "absent.pdf", "introuvable")]:
+        with pytest.raises(InvalidDocument, match=expected):
+            read_pdf(path)
+
+
+def test_explain_translates_technical_errors():
+    cases = [
+        (genai_errors.ClientError(429, {"error": {"message": "quota"}}), 503, "Quota"),
+        (genai_errors.ClientError(400, {"error": {"message": "API key not valid."}}), 502, "clé"),
+        (genai_errors.ServerError(503, {"error": {"message": "overloaded"}}), 503, "surchargé"),
+        (httpx2.ConnectError("refused"), 503, "connexion internet"),
+        (psycopg.OperationalError("refused"), 503, "base de données"),
+    ]
+    for error, status, words in cases:
+        app_error = explain(error)
+        assert app_error.status == status and words in str(app_error), error
+    assert explain(ZeroDivisionError()) is None  # un bug reste un bug
+
+
+class FailingGenerator:
+    def __init__(self, error):
+        self.error = error
+
+    def generate(self, system, prompt):
+        raise self.error
+
+
+@needs_db
+def test_web_turns_every_error_into_a_readable_message(sample_pdf, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from ao_rag import web
+    from ao_rag.config import Settings
+
+    def client_with(generator, database_url=os.environ["TEST_DATABASE_URL"]):
+        settings = Settings(database_url, "", "fake", DIM, "fake")
+        app = web.create_app(settings, HashEmbedder(), generator, tmp_path / "pdfs")
+        return TestClient(app, raise_server_exceptions=False)
+
+    fresh_db().close()
+    quota = client_with(FailingGenerator(genai_errors.ClientError(429, {"error": {"message": "q"}})))
+    pid = quota.post("/api/projects", json={"name": "Erreurs"}).json()["id"]
+    with sample_pdf.open("rb") as f:
+        quota.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f, "application/pdf")})
+
+    question = {"query": "caution provisoire"}
+    response = quota.post(f"/api/projects/{pid}/ask", json=question)
+    assert response.status_code == 503 and "Quota" in response.json()["detail"]
+
+    # Un bug : message générique avec une référence, jamais la trace interne.
+    bug = client_with(FailingGenerator(ZeroDivisionError("division par zéro")))
+    response = bug.post(f"/api/projects/{pid}/ask", json=question)
+    assert response.status_code == 500
+    assert "référence" in response.json()["detail"] and "zéro" not in response.json()["detail"]
+
+    # Validation traduite en français.
+    response = quota.post("/api/projects", json={"name": "", "deadline": "pas une date"})
+    assert response.status_code == 422
+    assert response.json()["errors"] == ["Nom : ne peut pas être vide", "Date limite : date invalide"]
+
+    # Fichier trop gros.
+    monkeypatch.setattr(web, "MAX_UPLOAD_MB", 0)
+    with sample_pdf.open("rb") as f:
+        response = quota.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f)})
+    assert response.status_code == 413
+
+    # Base de données arrêtée.
+    down = client_with(None, "postgresql://ao:ao@127.0.0.1:1/ao?connect_timeout=2")
+    response = down.get("/api/projects")
+    assert response.status_code == 503 and "base de données" in response.json()["detail"]
