@@ -1,0 +1,670 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assistant appels d'offres</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #fff; --text: #1d2330; --muted: #677085; --line: #e3e6ec;
+    --accent: #2457d6; --accent-soft: #e8eefc; --danger: #c23b3b; --ok: #1f7a4d; --warn: #9a6400;
+    --radius: 10px; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.5; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
+           padding: 7px 12px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .55; cursor: wait; }
+  input, select, textarea { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+                            background: #fff; width: 100%; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  .muted { color: var(--muted); } .ok { color: var(--ok); } .err { color: var(--danger); }
+
+  /* --- Mise en page --- */
+  .app { display: grid; grid-template-columns: 300px 1fr; min-height: 100vh; }
+  @media (max-width: 860px) { .app { grid-template-columns: 1fr; } .sidebar { border-right: none; } }
+  .sidebar { background: var(--panel); border-right: 1px solid var(--line); padding: 16px;
+             display: flex; flex-direction: column; gap: 12px; }
+  .brand { font-weight: 700; font-size: 16px; }
+  .brand small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+  .project-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px;
+                  overflow-y: auto; }
+  .project-item { display: block; width: 100%; text-align: left; border: 1px solid transparent;
+                  padding: 10px; border-radius: 8px; background: none; }
+  .project-item:hover { background: var(--bg); }
+  .project-item.active { background: var(--accent-soft); border-color: #c9d6f7; }
+  .project-item .name { font-weight: 600; display: block; overflow-wrap: anywhere; }
+  .project-item .meta { font-size: 12px; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap;
+                        align-items: center; margin-top: 3px; }
+  main { padding: 24px; max-width: 1100px; width: 100%; }
+
+  /* --- Pastilles --- */
+  .badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+           background: var(--bg); color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
+  .badge.role-soumissionnaire { background: #eef4ff; color: #2457d6; border-color: #cddcfb; }
+  .badge.role-acheteur { background: #f3edff; color: #6a3fc8; border-color: #dccdfa; }
+  .badge.due-soon { background: #fde4e4; color: var(--danger); border-color: #f5c2c2; }
+  .badge.due-near { background: #fff3dc; color: var(--warn); border-color: #f2dba8; }
+  .badge.due-past { background: #eee; color: #777; }
+
+  /* --- En-tête du projet --- */
+  .project-header { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 16px; }
+  .project-header h1 { margin: 0; font-size: 22px; }
+  .project-header .facts { color: var(--muted); font-size: 14px; display: flex; gap: 6px 14px; flex-wrap: wrap;
+                           margin-top: 4px; }
+  .project-header .actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+  .project-header select { width: auto; }
+  .notes { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px;
+           font-size: 14px; color: var(--muted); white-space: pre-wrap; margin: -4px 0 16px; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+  .tabs a { padding: 8px 14px; text-decoration: none; color: var(--muted); border-bottom: 2px solid transparent;
+            margin-bottom: -1px; font-weight: 500; }
+  .tabs a.on { color: var(--accent); border-bottom-color: var(--accent); }
+
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+
+  /* --- Accueil / vide --- */
+  .empty { text-align: center; padding: 60px 20px; }
+  .empty h1 { font-size: 22px; margin: 0 0 8px; }
+  .empty p { color: var(--muted); max-width: 520px; margin: 0 auto 20px; }
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; max-width: 760px; margin: 28px auto 0;
+           text-align: left; }
+  @media (max-width: 700px) { .steps { grid-template-columns: 1fr; } }
+  .steps div { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+  .steps b { display: block; margin-bottom: 4px; }
+
+  /* --- Documents --- */
+  #drop { border: 2px dashed var(--line); border-radius: var(--radius); padding: 28px; text-align: center;
+          color: var(--muted); cursor: pointer; transition: .15s; background: var(--panel); }
+  #drop.over { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  #drop b { color: var(--text); }
+  .uploads { list-style: none; padding: 0; margin: 10px 0 0; font-size: 14px; }
+  .doc-table { width: 100%; border-collapse: collapse; margin-top: 16px; background: var(--panel);
+               border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .doc-table th, .doc-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left;
+                                  font-size: 14px; }
+  .doc-table th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfc; }
+  .doc-table td.name { font-weight: 500; overflow-wrap: anywhere; }
+  .doc-table tr:last-child td { border-bottom: none; }
+
+  /* --- Questions --- */
+  textarea { resize: vertical; min-height: 70px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  .row label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  .row select { width: auto; padding: 5px 8px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: none; border-radius: 0; }
+  .seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .examples { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .examples button { font-size: 13px; padding: 4px 10px; border-radius: 999px; color: var(--muted); }
+  #result { margin-top: 20px; }
+  .answer { white-space: pre-wrap; font-size: 16px; }
+  .cite { display: inline-block; min-width: 22px; padding: 0 6px; margin: 0 1px; border-radius: 6px;
+          background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 700;
+          text-align: center; cursor: pointer; border: none; }
+  .fact { border-radius: 4px; padding: 0 2px; cursor: help; }
+  .fact[data-src] { cursor: pointer; }
+  .fact.ok { background: #e6f4ec; border-bottom: 2px solid var(--ok); }
+  .fact.other, .fact.uncited { background: #fff3dc; border-bottom: 2px solid #c98a00; }
+  .fact.missing { background: #fde4e4; border-bottom: 2px solid var(--danger); font-weight: 600; }
+  .check-summary { border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; font-size: 14px; }
+  .check-summary.good { background: #e6f4ec; color: var(--ok); }
+  .check-summary.warn { background: #fff3dc; color: #7a5200; }
+  .check-summary ul { margin: 6px 0 0; padding-left: 20px; }
+  .legend { margin-top: 12px; font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap;
+            align-items: center; }
+  .source { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin-top: 10px;
+            background: var(--panel); transition: box-shadow .3s; }
+  .source.flash { box-shadow: 0 0 0 3px var(--accent); }
+  .source .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .source .num { font-weight: 700; color: var(--accent); }
+  .source .where { font-weight: 600; }
+  .source .section { color: var(--muted); font-size: 13px; }
+  .source .score { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .source p { margin: 8px 0 0; white-space: pre-wrap; font-size: 14px; }
+  .source a { font-size: 13px; color: var(--accent); }
+  details summary { cursor: pointer; color: var(--muted); margin-top: 16px; }
+  .error-box { border: 1px solid #f0c4c4; background: #fdf1f1; color: var(--danger); padding: 10px 14px;
+               border-radius: 8px; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line);
+             border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite;
+             vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* --- Fenêtre de projet --- */
+  dialog { border: none; border-radius: 14px; padding: 0; width: min(560px, 94vw);
+           box-shadow: 0 20px 60px rgba(20, 30, 60, .25); }
+  dialog::backdrop { background: rgba(20, 30, 60, .35); }
+  dialog form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+  dialog h1 { margin: 0; font-size: 18px; }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field > span { font-size: 13px; font-weight: 600; }
+  .field small { color: var(--muted); font-size: 12px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 520px) { .two { grid-template-columns: 1fr; } }
+  .role-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .role-choice label { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer;
+                       display: flex; gap: 8px; align-items: flex-start; font-size: 14px; }
+  .role-choice input { width: auto; margin-top: 4px; }
+  .role-choice label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+  .role-choice b { display: block; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">Assistant appels d'offres<small>Analyse de dossiers, réponses sourcées</small></div>
+    <button class="primary" id="new-project">+ Nouveau projet</button>
+    <input id="filter" type="search" placeholder="Filtrer les projets…" aria-label="Filtrer les projets">
+    <ul class="project-list" id="projects"><li class="muted">Chargement…</li></ul>
+  </aside>
+  <main id="main"></main>
+</div>
+
+<dialog id="project-dialog">
+  <form method="dialog" id="project-form">
+    <h1 id="dialog-title">Nouveau projet</h1>
+    <label class="field"><span>Nom du projet *</span>
+      <input name="name" required maxlength="200" placeholder="Ex. : Maintenance du parc informatique – Commune X">
+    </label>
+    <div class="field"><span>Votre rôle</span>
+      <div class="role-choice" id="role-choice"></div>
+    </div>
+    <div class="two">
+      <label class="field"><span>Référence</span><input name="reference" maxlength="200" placeholder="AO n° 12/2026"></label>
+      <label class="field"><span>Maître d'ouvrage / organisme</span><input name="organization" maxlength="300"></label>
+    </div>
+    <div class="two">
+      <label class="field"><span>Date limite de dépôt</span><input name="deadline" type="datetime-local">
+        <small>Elle sera bientôt extraite automatiquement des documents.</small></label>
+      <label class="field" id="status-field"><span>Statut</span><select name="status"></select></label>
+    </div>
+    <label class="field"><span>Notes</span><textarea name="notes" maxlength="5000" rows="3"></textarea></label>
+    <div class="dialog-actions">
+      <button type="button" id="dialog-cancel">Annuler</button>
+      <button type="submit" class="primary" id="dialog-submit">Créer le projet</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const $ = (s, root = document) => root.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+
+const ROLE_SHORT = {soumissionnaire: "Soumission", acheteur: "Achat"};
+const ROLE_TITLES = {soumissionnaire: "Je réponds", acheteur: "J'achète"};
+const STATUS_LABELS = {
+  en_preparation: "En préparation", soumis: "Soumis", gagne: "Gagné", perdu: "Perdu", abandonne: "Abandonné",
+  en_redaction: "En rédaction", publie: "Publié", analyse_des_offres: "Analyse des offres",
+  attribue: "Attribué", annule: "Annulé",
+};
+const EXAMPLES = {
+  soumissionnaire: [
+    "Quel est le montant de la caution provisoire ?", "Quelle est la date limite de dépôt des offres ?",
+    "Quelles pièces administratives sont exigées ?", "Quel est le délai d'exécution ?",
+    "Quels sont les critères d'évaluation des offres ?",
+  ],
+  acheteur: [
+    "Quels critères d'évaluation sont prévus ?", "Quel est le délai de validité des offres ?",
+    "Quelles pièces sont exigées des candidats ?", "Les dates sont-elles cohérentes entre les documents ?",
+    "Quel est le montant de la caution provisoire ?",
+  ],
+};
+
+const state = {meta: null, projects: [], project: null, documents: [], tab: "questions", mode: "ask",
+               docFilter: null, uploading: 0};
+
+async function api(path, options = {}) {
+  if (options.json !== undefined) {
+    options = {...options, body: JSON.stringify(options.json),
+               headers: {"Content-Type": "application/json"}};
+  }
+  const response = await fetch(path, options);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = Array.isArray(body.detail) ? body.detail.map((d) => d.msg).join(", ") : body.detail;
+    throw new Error(detail || `Erreur ${response.status}`);
+  }
+  return body;
+}
+
+// --- Dates ------------------------------------------------------------------
+function formatDate(iso) {
+  return new Date(iso).toLocaleString("fr-FR", {dateStyle: "long", timeStyle: "short"});
+}
+function deadlineBadge(iso) {
+  if (!iso) return "";
+  const days = Math.ceil((new Date(iso) - new Date()) / 86400000);
+  const [cls, label] = days < 0 ? ["due-past", "échu"]
+    : days === 0 ? ["due-soon", "aujourd'hui"]
+    : [days <= 7 ? "due-soon" : days <= 21 ? "due-near" : "", `J-${days}`];
+  return `<span class="badge ${cls}" title="Date limite : ${esc(formatDate(iso))}">${label}</span>`;
+}
+function toLocalInput(iso) {  // ISO -> valeur pour <input type="datetime-local">
+  if (!iso) return "";
+  const d = new Date(iso);
+  return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+// --- Navigation : #/p/12 ou #/p/12/documents -----------------------------------
+function route() {
+  const match = location.hash.match(/^#\/p\/(\d+)(?:\/(documents))?/);
+  return match ? {id: Number(match[1]), tab: match[2] || null} : {id: null, tab: null};
+}
+window.addEventListener("hashchange", render);
+
+async function loadProjects() {
+  state.projects = await api("/api/projects");
+  renderProjectList();
+}
+
+function renderProjectList() {
+  const filter = $("#filter").value.trim().toLowerCase();
+  const items = state.projects.filter((p) =>
+    !filter || [p.name, p.reference, p.organization].some((v) => (v || "").toLowerCase().includes(filter)));
+  const current = route().id;
+  $("#projects").innerHTML = items.length ? items.map((p) => `<li>
+      <a class="project-item ${p.id === current ? "active" : ""}" href="#/p/${p.id}" style="text-decoration:none;color:inherit">
+        <span class="name">${esc(p.name)}</span>
+        <span class="meta">
+          <span class="badge role-${p.role}">${ROLE_SHORT[p.role]}</span>
+          <span>${esc(STATUS_LABELS[p.status] || p.status)}</span>
+          ${deadlineBadge(p.deadline)}
+          <span>· ${p.document_count} doc.</span>
+        </span>
+      </a></li>`).join("")
+    : `<li class="muted" style="padding:8px">${state.projects.length ? "Aucun projet ne correspond." : "Aucun projet pour l'instant."}</li>`;
+}
+$("#filter").addEventListener("input", renderProjectList);
+
+async function render() {
+  const {id, tab} = route();
+  renderProjectList();
+  if (!id) return renderHome();
+  try {
+    if (state.project?.id !== id) {
+      state.docFilter = null;
+      $("#main").innerHTML = `<p class="muted"><span class="spinner"></span>Chargement du projet…</p>`;
+    }
+    [state.project, state.documents] = await Promise.all([
+      api(`/api/projects/${id}`), api(`/api/projects/${id}/documents`)]);
+  } catch (error) {
+    $("#main").innerHTML = `<div class="error-box">${esc(error.message)}</div>`;
+    return;
+  }
+  // Sans document, on ouvre directement l'onglet Documents : c'est la seule chose à faire.
+  state.tab = tab || (state.documents.length ? "questions" : "documents");
+  renderProject();
+}
+
+function renderHome() {
+  state.project = null;
+  const hasProjects = state.projects.length > 0;
+  $("#main").innerHTML = `<div class="empty">
+    <h1>${hasProjects ? "Choisis un projet" : "Bienvenue"}</h1>
+    <p>Un <b>projet</b> regroupe tous les documents d'un appel d'offres (RC, CPS, BPU, avenants…).
+       Les questions ne portent que sur les documents du projet ouvert.</p>
+    <button class="primary" onclick="openProjectDialog()">+ Créer un projet</button>
+    <div class="steps">
+      <div><b>1. Crée un projet</b><span class="muted">Un par appel d'offres, que tu y répondes ou que tu le publies.</span></div>
+      <div><b>2. Ajoute les PDF</b><span class="muted">Glisse le dossier : texte et pages scannées sont lus et indexés.</span></div>
+      <div><b>3. Pose tes questions</b><span class="muted">Chaque réponse cite le document et la page, chiffres vérifiés.</span></div>
+    </div></div>`;
+}
+
+function renderProject() {
+  const p = state.project;
+  const statuses = state.meta.statuses[p.role];
+  const facts = [
+    p.reference && `<span>Réf. ${esc(p.reference)}</span>`,
+    p.organization && `<span>${esc(p.organization)}</span>`,
+    p.deadline && `<span>Date limite : <b>${esc(formatDate(p.deadline))}</b> ${deadlineBadge(p.deadline)}</span>`,
+  ].filter(Boolean).join("");
+  $("#main").innerHTML = `
+    <div class="project-header">
+      <div>
+        <h1>${esc(p.name)}</h1>
+        <div class="facts"><span class="badge role-${p.role}">${esc(state.meta.roles[p.role])}</span>${facts}</div>
+      </div>
+      <div class="actions">
+        <select id="status" aria-label="Statut">${statuses.map((s) =>
+          `<option value="${s}" ${s === p.status ? "selected" : ""}>${esc(STATUS_LABELS[s] || s)}</option>`).join("")}</select>
+        <button id="edit-project">Modifier</button>
+        <button class="danger" id="delete-project" title="Supprimer le projet">Supprimer</button>
+      </div>
+    </div>
+    ${p.notes ? `<div class="notes">${esc(p.notes)}</div>` : ""}
+    <nav class="tabs">
+      <a href="#/p/${p.id}" class="${state.tab === "questions" ? "on" : ""}">Questions</a>
+      <a href="#/p/${p.id}/documents" class="${state.tab === "documents" ? "on" : ""}">Documents (${state.documents.length})</a>
+    </nav>
+    <section id="tab"></section>`;
+  $("#status").addEventListener("change", (e) => updateProject({status: e.target.value}));
+  $("#edit-project").addEventListener("click", () => openProjectDialog(p));
+  $("#delete-project").addEventListener("click", deleteProject);
+  state.tab === "documents" ? renderDocuments() : renderQuestions();
+}
+
+async function updateProject(fields) {
+  try {
+    state.project = await api(`/api/projects/${state.project.id}`, {method: "PATCH", json: fields});
+    await loadProjects();
+    renderProject();
+  } catch (error) { alert(error.message); }
+}
+
+async function deleteProject() {
+  const p = state.project;
+  const message = `Supprimer le projet « ${p.name} » ?\n\nSes ${p.document_count} document(s) et leur index `
+    + `seront définitivement supprimés.`;
+  if (!confirm(message)) return;
+  try {
+    await api(`/api/projects/${p.id}`, {method: "DELETE"});
+    await loadProjects();
+    location.hash = "";
+    render();
+  } catch (error) { alert(error.message); }
+}
+
+// --- Fenêtre créer / modifier ------------------------------------------------
+const dialog = $("#project-dialog");
+const form = $("#project-form");
+let editing = null;
+
+function openProjectDialog(project = null) {
+  editing = project;
+  form.reset();
+  $("#dialog-title").textContent = project ? "Modifier le projet" : "Nouveau projet";
+  $("#dialog-submit").textContent = project ? "Enregistrer" : "Créer le projet";
+  const role = project?.role || "soumissionnaire";
+  $("#role-choice").innerHTML = Object.entries(state.meta.roles).map(([key, label]) => `
+    <label><input type="radio" name="role" value="${key}" ${key === role ? "checked" : ""}>
+      <span><b>${ROLE_TITLES[key]}</b><span class="muted">${esc(label)}</span></span></label>`).join("");
+  fillStatuses(role, project?.status);
+  $("#status-field").style.display = project ? "" : "none";
+  if (project) {
+    for (const key of ["name", "reference", "organization", "notes"]) form.elements[key].value = project[key] || "";
+    form.elements.deadline.value = toLocalInput(project.deadline);
+  }
+  dialog.showModal();
+  form.elements.name.focus();
+}
+function fillStatuses(role, current) {
+  form.elements.status.innerHTML = state.meta.statuses[role].map((s) =>
+    `<option value="${s}" ${s === current ? "selected" : ""}>${esc(STATUS_LABELS[s] || s)}</option>`).join("");
+}
+$("#role-choice").addEventListener("change", (e) => fillStatuses(e.target.value));
+$("#dialog-cancel").addEventListener("click", () => dialog.close());
+$("#new-project").addEventListener("click", () => openProjectDialog());
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const data = Object.fromEntries(new FormData(form));
+  const body = {
+    name: data.name.trim(), role: data.role,
+    reference: data.reference.trim() || null, organization: data.organization.trim() || null,
+    notes: data.notes.trim() || null,
+    deadline: data.deadline ? new Date(data.deadline).toISOString() : null,
+  };
+  if (editing) body.status = data.status;
+  $("#dialog-submit").disabled = true;
+  try {
+    const saved = editing
+      ? await api(`/api/projects/${editing.id}`, {method: "PATCH", json: body})
+      : await api("/api/projects", {method: "POST", json: body});
+    dialog.close();
+    await loadProjects();
+    if (editing) { state.project = saved; renderProject(); }
+    else location.hash = `#/p/${saved.id}/documents`;
+  } catch (error) { alert(error.message); }
+  finally { $("#dialog-submit").disabled = false; }
+});
+
+// --- Onglet Documents --------------------------------------------------------
+function renderDocuments() {
+  const docs = state.documents;
+  $("#tab").innerHTML = `
+    <div id="drop" tabindex="0" role="button">
+      <b>Glisse les PDF du dossier ici</b><br>ou clique pour les choisir (RC, CPS, BPU, avenants…)
+    </div>
+    <input id="file" type="file" accept="application/pdf,.pdf" multiple hidden>
+    <ul class="uploads" id="uploads"></ul>
+    ${docs.length ? `<table class="doc-table">
+      <thead><tr><th>Document</th><th>Pages</th><th>Morceaux</th><th>Ajouté le</th><th></th></tr></thead>
+      <tbody>${docs.map((d) => `<tr>
+        <td class="name">${esc(d.filename)}</td><td>${d.pages}</td><td>${d.chunks}</td>
+        <td class="muted">${esc(new Date(d.created_at).toLocaleDateString("fr-FR"))}</td>
+        <td style="white-space:nowrap;text-align:right">
+          <a href="/api/documents/${d.id}/file" target="_blank">Ouvrir</a>
+          <button class="danger" style="margin-left:8px;padding:3px 8px" data-delete="${d.id}">Supprimer</button></td>
+      </tr>`).join("")}</tbody></table>`
+    : `<p class="muted" style="margin-top:16px">Aucun document dans ce projet pour l'instant.</p>`}`;
+  const drop = $("#drop");
+  drop.addEventListener("click", () => $("#file").click());
+  drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") $("#file").click(); });
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", (e) => {
+    e.preventDefault(); drop.classList.remove("over"); uploadFiles(e.dataTransfer.files);
+  });
+  $("#file").addEventListener("change", (e) => { uploadFiles(e.target.files); e.target.value = ""; });
+  $("#tab").addEventListener("click", async (e) => {
+    const id = e.target.dataset?.delete;
+    if (!id) return;
+    const doc = state.documents.find((d) => d.id === Number(id));
+    if (!confirm(`Supprimer « ${doc?.filename} » de ce projet ?`)) return;
+    try { await api(`/api/documents/${id}`, {method: "DELETE"}); } catch (error) { alert(error.message); }
+    await Promise.all([loadProjects(), render()]);
+  });
+}
+
+async function uploadFiles(files) {
+  const projectId = state.project.id;  // fixé au départ, même si on change de projet entre-temps
+  // Un fichier à la fois : l'OCR et les embeddings sont lents, inutile de surcharger.
+  for (const file of files) {
+    const line = document.createElement("li");
+    line.innerHTML = `<span class="spinner"></span>${esc(file.name)} : lecture et indexation…`;
+    $("#uploads")?.prepend(line);
+    if (file.size === 0) {  // téléchargement interrompu, fichier cloud non synchronisé…
+      line.innerHTML = `<span class="err">✕ ${esc(file.name)} : le fichier est vide (0 octet). `
+        + `Retélécharge-le ou vérifie qu'il s'ouvre sur ton ordinateur.</span>`;
+      continue;
+    }
+    const formData = new FormData();
+    formData.append("file", file);
+    try {
+      const r = await api(`/api/projects/${projectId}/documents`, {method: "POST", body: formData});
+      line.innerHTML = `<span class="ok">✓</span> ${esc(r.filename)} : ${r.pages} pages`
+        + (r.ocr_pages ? ` (${r.ocr_pages} lues par OCR)` : "") + `, ${r.chunks} morceaux`;
+    } catch (error) {
+      line.innerHTML = `<span class="err">✕ ${esc(file.name)} : ${esc(error.message)}</span>`;
+    }
+    await loadProjects();
+    if (state.project?.id === projectId) {
+      state.documents = await api(`/api/projects/${projectId}/documents`);
+      const lines = [...($("#uploads")?.children || [])];
+      renderProject();
+      lines.forEach((l) => $("#uploads")?.append(l));  // garde l'historique des envois
+    }
+  }
+}
+
+// --- Onglet Questions --------------------------------------------------------
+function renderQuestions() {
+  const docs = state.documents;
+  if (!docs.length) {
+    $("#tab").innerHTML = `<div class="panel empty" style="padding:40px">
+      <p>Ajoute d'abord les documents de l'appel d'offres.</p>
+      <a href="#/p/${state.project.id}/documents"><button class="primary">Ajouter des PDF</button></a></div>`;
+    return;
+  }
+  $("#tab").innerHTML = `
+    <div class="panel">
+      <textarea id="question" placeholder="Pose une question sur ce dossier…"></textarea>
+      <div class="row">
+        <div class="seg" role="group" aria-label="Mode">
+          <button type="button" data-mode="ask" class="${state.mode === "ask" ? "on" : ""}">Réponse rédigée</button>
+          <button type="button" data-mode="search" class="${state.mode === "search" ? "on" : ""}">Passages seuls</button>
+        </div>
+        <label>Dans
+          <select id="doc-filter"><option value="">tous les documents (${docs.length})</option>
+            ${docs.map((d) => `<option value="${d.id}" ${d.id === state.docFilter ? "selected" : ""}>${esc(d.filename)}</option>`).join("")}
+          </select></label>
+        <label>Passages
+          <select id="k"><option>5</option><option selected>8</option><option>12</option><option>20</option></select></label>
+        <button id="go" class="primary" style="margin-left:auto">Envoyer</button>
+      </div>
+      <div class="examples">${EXAMPLES[state.project.role].map((q) =>
+        `<button type="button">${esc(q)}</button>`).join("")}</div>
+    </div>
+    <div id="result"></div>`;
+  $("#tab").querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => {
+    state.mode = b.dataset.mode;
+    $("#tab").querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b));
+  }));
+  $("#tab").querySelectorAll(".examples button").forEach((b) => b.addEventListener("click", () => {
+    $("#question").value = b.textContent; send();
+  }));
+  $("#doc-filter").addEventListener("change", (e) => { state.docFilter = e.target.value ? Number(e.target.value) : null; });
+  $("#go").addEventListener("click", send);
+  $("#question").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+  $("#result").addEventListener("click", (e) => {
+    const n = e.target.dataset?.src;
+    if (!n) return;
+    const card = $(`#src-${n}`);
+    card.closest("details")?.setAttribute("open", "");
+    card.scrollIntoView({behavior: "smooth", block: "center"});
+    card.classList.add("flash");
+    setTimeout(() => card.classList.remove("flash"), 1200);
+  });
+  $("#question").focus();
+}
+
+async function send() {
+  const query = $("#question").value.trim();
+  if (!query) return $("#question").focus();
+  const button = $("#go");
+  const result = $("#result");
+  button.disabled = true;
+  result.innerHTML = `<div class="panel"><span class="spinner"></span>`
+    + (state.mode === "ask" ? "Recherche des passages et rédaction de la réponse…" : "Recherche…")
+    + ` <span id="elapsed" class="muted"></span></div>`;
+  const started = Date.now();
+  const timer = setInterval(() => {
+    const el = $("#elapsed");
+    if (el) el.textContent = `${Math.round((Date.now() - started) / 1000)} s`;
+  }, 1000);
+  try {
+    const r = await api(`/api/projects/${state.project.id}/${state.mode}`, {
+      method: "POST", json: {query, k: Number($("#k").value), document_id: state.docFilter},
+    });
+    result.innerHTML = state.mode === "ask" ? renderAsk(r) : renderSearch(r);
+  } catch (error) {
+    result.innerHTML = `<div class="error-box">${esc(error.message)}</div>`;
+  } finally {
+    clearInterval(timer);
+    button.disabled = false;
+  }
+}
+
+function sourceCard(s, number, cited) {
+  const link = s.document_id
+    ? `<a href="/api/documents/${s.document_id}/file#page=${s.page}" target="_blank">Ouvrir à la page ${s.page} ↗</a>` : "";
+  return `<article class="source" id="src-${number}">
+    <div class="head">
+      <span class="num">[${number}]</span>
+      <span class="where">${esc(s.filename)}, page ${s.page}</span>
+      ${s.section ? `<span class="section">${esc(s.section)}</span>` : ""}
+      <span class="score">${cited ? "citée · " : ""}score ${s.score.toFixed(4)}</span>
+    </div>
+    <p>${esc(s.content)}</p>
+    ${link}
+  </article>`;
+}
+
+function renderCitations(text, sourceCount) {
+  // Transforme [1] ou [1, 3] en pastilles cliquables ; le reste est échappé.
+  return esc(text.replace(/\*\*/g, "")).replace(/\[(\d+(?:\s*[,;]\s*\d+)*)\]/g, (match, group) =>
+    group.split(/[,;]/).map((n) => {
+      n = Number(n);
+      return n >= 1 && n <= sourceCount
+        ? `<button class="cite" data-src="${n}" title="Voir la source">${n}</button>` : `[${n}]`;
+    }).join(""));
+}
+
+const FACT_LABELS = {
+  ok: (c) => `Vérifié : présent dans la source [${c.found_in.filter((n) => c.cited.includes(n)).join("][")}]`,
+  other: (c) => `Attention : absent de la source citée [${c.cited.join("][")}], `
+    + `mais présent dans [${c.found_in.join("][")}]. La citation est peut-être fausse.`,
+  uncited: (c) => `Phrase sans citation. Valeur présente dans [${c.found_in.join("][")}].`,
+  missing: () => "Introuvable dans les passages envoyés au modèle : vérifie dans le PDF.",
+};
+
+function renderAnswer(text, sourceCount, checks) {
+  // Découpe la réponse autour des chiffres/dates vérifiés, puis rend chaque morceau.
+  let html = "", position = 0;
+  for (const c of checks) {
+    html += renderCitations(text.slice(position, c.start), sourceCount);
+    const target = c.found_in.find((n) => c.cited.includes(n)) ?? c.found_in[0];
+    html += `<span class="fact ${c.status}" title="${esc(FACT_LABELS[c.status](c))}"`
+      + (target ? ` data-src="${target}"` : "") + `>${esc(c.text)}</span>`;
+    position = c.end;
+  }
+  return html + renderCitations(text.slice(position), sourceCount);
+}
+
+function checkSummary(checks) {
+  if (!checks.length) return "";
+  const bad = checks.filter((c) => c.status !== "ok");
+  if (!bad.length) {
+    return `<div class="check-summary good">✓ ${checks.length} chiffre(s) et date(s) retrouvé(s) mot pour mot `
+      + `dans la source citée.</div>`;
+  }
+  const items = bad.map((c) => `<li><b>${esc(c.text)}</b> : ${esc(FACT_LABELS[c.status](c))}</li>`).join("");
+  return `<div class="check-summary warn">⚠ ${bad.length} valeur(s) sur ${checks.length} à vérifier :
+    <ul>${items}</ul></div>`;
+}
+
+function renderAsk(r) {
+  const cited = new Set(r.cited);
+  const citedCards = r.cited.map((n) => sourceCard(r.sources[n - 1], n, true)).join("");
+  const others = r.sources.map((s, i) => [s, i + 1]).filter(([, n]) => !cited.has(n));
+  const checks = r.checks || [];
+  return `<div class="panel">${checkSummary(checks)}
+      <div class="answer">${renderAnswer(r.answer, r.sources.length, checks)}</div>
+      ${checks.length ? `<div class="legend"><span class="fact ok">vérifié</span>
+        <span class="fact other">autre source</span><span class="fact uncited">sans citation</span>
+        <span class="fact missing">introuvable</span> · survole une valeur pour le détail</div>` : ""}
+    </div>
+    ${citedCards ? `<h2 style="margin-top:20px">Sources citées</h2>${citedCards}` : ""}
+    ${others.length ? `<details><summary>Autres passages envoyés au modèle (${others.length})</summary>
+      ${others.map(([s, n]) => sourceCard(s, n, false)).join("")}</details>` : ""}`;
+}
+
+function renderSearch(r) {
+  if (!r.sources.length) return `<div class="panel muted">Aucun passage trouvé.</div>`;
+  return r.sources.map((s, i) => sourceCard(s, i + 1, false)).join("");
+}
+
+// --- Démarrage ---------------------------------------------------------------
+(async () => {
+  try {
+    state.meta = await api("/api/meta");
+    await loadProjects();
+  } catch (error) {
+    $("#main").innerHTML = `<div class="error-box">Impossible de joindre le serveur : ${esc(error.message)}</div>`;
+    return;
+  }
+  render();
+})();
+</script>
+</body>
+</html>

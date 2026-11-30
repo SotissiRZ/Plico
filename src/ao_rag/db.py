@@ -1,0 +1,250 @@
+"""Stockage PostgreSQL : projets, documents, morceaux (vecteurs pgvector + plein texte)."""
+import hashlib
+from pathlib import Path
+
+import psycopg
+from pgvector import Vector
+from pgvector.psycopg import register_vector
+from psycopg.rows import dict_row
+
+from ao_rag.chunking import Chunk
+
+# Un projet = un appel d'offres, vu du côté de celui qui y répond ou de celui qui le publie.
+ROLES = {
+    "soumissionnaire": "Je réponds à cet appel d'offres",
+    "acheteur": "Je publie cet appel d'offres ou j'analyse les offres",
+}
+STATUSES = {
+    "soumissionnaire": ["en_preparation", "soumis", "gagne", "perdu", "abandonne"],
+    "acheteur": ["en_redaction", "publie", "analyse_des_offres", "attribue", "annule"],
+}
+PROJECT_FIELDS = ("name", "role", "status", "reference", "organization", "deadline", "notes")
+
+
+def connect(database_url: str) -> psycopg.Connection:
+    connection = psycopg.connect(database_url)
+    connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    # Filtrer par projet après une recherche HNSW peut laisser trop peu de résultats :
+    # le parcours itératif (pgvector >= 0.8) continue jusqu'à en trouver assez.
+    connection.execute("SET hnsw.iterative_scan = relaxed_order")
+    connection.commit()
+    register_vector(connection)
+    return connection
+
+
+# --- Migrations ------------------------------------------------------------------
+# Chaque migration s'exécute une seule fois, dans l'ordre ; la table schema_migrations
+# retient lesquelles sont passées. On n'édite jamais une migration publiée : on en ajoute.
+
+def _migration_1(dimension: int) -> str:
+    return f"""
+    CREATE TABLE IF NOT EXISTS documents (
+        id BIGSERIAL PRIMARY KEY,
+        filename TEXT NOT NULL,
+        sha256 TEXT NOT NULL UNIQUE,
+        page_count INT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS chunks (
+        id BIGSERIAL PRIMARY KEY,
+        document_id BIGINT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        page INT NOT NULL,
+        section TEXT,
+        chunk_index INT NOT NULL,
+        content TEXT NOT NULL,
+        embedding VECTOR({int(dimension)}) NOT NULL,
+        search_vector TSVECTOR GENERATED ALWAYS AS (to_tsvector('french', content)) STORED
+    );
+    CREATE INDEX IF NOT EXISTS chunks_embedding_idx
+        ON chunks USING hnsw (embedding vector_cosine_ops);
+    CREATE INDEX IF NOT EXISTS chunks_search_idx ON chunks USING gin (search_vector);
+    CREATE INDEX IF NOT EXISTS chunks_document_idx ON chunks (document_id);
+    """
+
+
+MIGRATION_2_PROJECTS = """
+CREATE TABLE projects (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'soumissionnaire',
+    status TEXT NOT NULL DEFAULT 'en_preparation',
+    reference TEXT,
+    organization TEXT,
+    deadline TIMESTAMPTZ,
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE documents ADD COLUMN project_id BIGINT REFERENCES projects(id) ON DELETE CASCADE;
+-- Les documents indexés avant l'arrivée des projets sont rangés dans un projet commun.
+WITH orphan AS (
+    INSERT INTO projects (name, notes)
+    SELECT 'Documents importés', 'Documents ajoutés avant la création des projets.'
+    WHERE EXISTS (SELECT 1 FROM documents)
+    RETURNING id
+)
+UPDATE documents SET project_id = (SELECT id FROM orphan);
+ALTER TABLE documents ALTER COLUMN project_id SET NOT NULL;
+-- Le même PDF peut appartenir à deux projets, mais une seule fois par projet.
+ALTER TABLE documents DROP CONSTRAINT documents_sha256_key;
+CREATE UNIQUE INDEX documents_project_sha256_idx ON documents (project_id, sha256);
+"""
+
+
+def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
+    """Applique les migrations manquantes ; renvoie les numéros appliqués."""
+    migrations = [(1, _migration_1(dimension)), (2, MIGRATION_2_PROJECTS)]
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations ("
+        "version INT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"
+    )
+    done = {row[0] for row in connection.execute("SELECT version FROM schema_migrations")}
+    applied = []
+    for version, sql in migrations:
+        if version in done:
+            continue
+        with connection.transaction():  # une migration passe entièrement ou pas du tout
+            connection.execute(sql)
+            connection.execute("INSERT INTO schema_migrations (version) VALUES (%s)", (version,))
+        applied.append(version)
+    connection.commit()
+    return applied
+
+
+# --- Projets ---------------------------------------------------------------------
+
+_PROJECT_SELECT = """
+SELECT p.*, count(d.id) AS document_count, coalesce(sum(d.page_count), 0) AS page_count
+FROM projects p LEFT JOIN documents d ON d.project_id = p.id
+"""
+
+
+def list_projects(connection: psycopg.Connection) -> list[dict]:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            _PROJECT_SELECT + " GROUP BY p.id ORDER BY p.updated_at DESC"
+        ).fetchall()
+
+
+def get_project(connection: psycopg.Connection, project_id: int) -> dict | None:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            _PROJECT_SELECT + " WHERE p.id = %s GROUP BY p.id", (project_id,)
+        ).fetchone()
+
+
+def create_project(connection: psycopg.Connection, **fields) -> dict:
+    fields = {k: v for k, v in fields.items() if k in PROJECT_FIELDS and v is not None}
+    fields.setdefault("role", "soumissionnaire")
+    fields.setdefault("status", STATUSES[fields["role"]][0])
+    columns = ", ".join(fields)
+    placeholders = ", ".join(["%s"] * len(fields))
+    project_id = connection.execute(
+        f"INSERT INTO projects ({columns}) VALUES ({placeholders}) RETURNING id",
+        list(fields.values()),
+    ).fetchone()[0]
+    connection.commit()
+    return get_project(connection, project_id)
+
+
+def update_project(connection: psycopg.Connection, project_id: int, **fields) -> dict | None:
+    fields = {key: value for key, value in fields.items() if key in PROJECT_FIELDS}
+    if fields:
+        assignments = ", ".join(f"{key} = %s" for key in fields)
+        connection.execute(
+            f"UPDATE projects SET {assignments}, updated_at = now() WHERE id = %s",
+            [*fields.values(), project_id],
+        )
+        connection.commit()
+    return get_project(connection, project_id)
+
+
+def delete_project(connection: psycopg.Connection, project_id: int) -> bool:
+    """Supprime le projet, ses documents et leurs morceaux (ON DELETE CASCADE)."""
+    deleted = connection.execute("DELETE FROM projects WHERE id = %s", (project_id,)).rowcount
+    connection.commit()
+    return deleted > 0
+
+
+def touch_project(connection: psycopg.Connection, project_id: int) -> None:
+    """Remonte le projet en tête de liste quand on y ajoute un document."""
+    connection.execute("UPDATE projects SET updated_at = now() WHERE id = %s", (project_id,))
+    connection.commit()
+
+
+# --- Documents -------------------------------------------------------------------
+
+
+def file_sha256(path: str | Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def store_document(
+    connection: psycopg.Connection,
+    project_id: int,
+    filename: str,
+    sha256: str,
+    page_count: int,
+    chunks: list[Chunk],
+    embeddings: list[list[float]],
+) -> int:
+    """Enregistre un document dans un projet ; s'il y est déjà, ses morceaux sont remplacés."""
+    if len(chunks) != len(embeddings):
+        raise ValueError("Il faut exactement un embedding par morceau")
+    with connection.transaction():
+        document_id = connection.execute(
+            """
+            INSERT INTO documents (project_id, filename, sha256, page_count)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (project_id, sha256) DO UPDATE
+                SET filename = EXCLUDED.filename, page_count = EXCLUDED.page_count
+            RETURNING id
+            """,
+            (project_id, filename, sha256, page_count),
+        ).fetchone()[0]
+        connection.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                """
+                INSERT INTO chunks (document_id, page, section, chunk_index, content, embedding)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                [
+                    (document_id, c.page, c.section, c.index, c.content, Vector(e))
+                    for c, e in zip(chunks, embeddings)
+                ],
+            )
+    return document_id
+
+
+def list_documents(connection: psycopg.Connection, project_id: int) -> list[dict]:
+    rows = connection.execute(
+        """
+        SELECT d.id, d.filename, d.page_count, count(c.id), d.created_at
+        FROM documents d LEFT JOIN chunks c ON c.document_id = d.id
+        WHERE d.project_id = %s
+        GROUP BY d.id ORDER BY d.created_at DESC
+        """,
+        (project_id,),
+    ).fetchall()
+    return [
+        {"id": r[0], "filename": r[1], "pages": r[2], "chunks": r[3], "created_at": r[4]}
+        for r in rows
+    ]
+
+
+def get_document(connection: psycopg.Connection, document_id: int) -> dict | None:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            "SELECT id, project_id, filename, page_count FROM documents WHERE id = %s",
+            (document_id,),
+        ).fetchone()
+
+
+def delete_document(connection: psycopg.Connection, document_id: int) -> bool:
+    """Supprime un document et ses morceaux (ON DELETE CASCADE)."""
+    deleted = connection.execute(
+        "DELETE FROM documents WHERE id = %s", (document_id,)
+    ).rowcount
+    connection.commit()
+    return deleted > 0

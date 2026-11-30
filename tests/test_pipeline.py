@@ -1,0 +1,404 @@
+import hashlib
+import math
+import os
+import re
+
+import pymupdf
+import pytest
+
+from ao_rag.chunking import MAX_CHARS, chunk_pages
+from ao_rag.db import _migration_1, connect, create_project, init_schema, list_projects
+from ao_rag.embeddings import normalize
+from ao_rag.ingest import ingest_pdf
+from ao_rag.pdf import Page, read_pdf
+from ao_rag.retrieve import hybrid_search
+
+DIM = 256
+
+
+class HashEmbedder:
+    """Faux embedder local : permet de tester sans clé API ni réseau."""
+
+    def embed_query(self, text):
+        vector = [0.0] * DIM
+        for word in re.findall(r"\w+", text.lower()):
+            vector[int(hashlib.md5(word.encode()).hexdigest(), 16) % DIM] += 1.0
+        return normalize(vector) if any(vector) else [1.0] + [0.0] * (DIM - 1)
+
+    def embed_documents(self, texts):
+        return [self.embed_query(text) for text in texts]
+
+
+PAGES = [
+    "Article 1 : Objet\nLe présent appel d'offres porte sur la maintenance du parc informatique.",
+    "Article 5 : Caution provisoire\nLa caution provisoire est fixée à 25 000 dirhams.",
+    "Article 9 : Date limite\nLes plis doivent être déposés avant le 15 décembre 2026 à 10 heures.",
+]
+
+
+@pytest.fixture
+def sample_pdf(tmp_path):
+    path = tmp_path / "rc.pdf"
+    document = pymupdf.open()
+    for text in PAGES:
+        page = document.new_page()
+        page.insert_textbox(pymupdf.Rect(50, 50, 550, 300), text, fontsize=12)
+    document.save(path)
+    return path
+
+
+def test_read_pdf_keeps_page_numbers(sample_pdf):
+    pages = read_pdf(sample_pdf)
+    assert [page.number for page in pages] == [1, 2, 3]
+    assert "25 000" in pages[1].text
+    assert not any(page.ocr for page in pages)
+
+
+def test_scanned_page_uses_ocr(tmp_path):
+    text_pdf = pymupdf.open()
+    page = text_pdf.new_page()
+    page.insert_textbox(
+        pymupdf.Rect(50, 50, 550, 300), "CAUTION PROVISOIRE VINGT CINQ MILLE DIRHAMS", fontsize=24
+    )
+    pixmap = page.get_pixmap(dpi=200)
+    scanned = pymupdf.open()
+    target = scanned.new_page()
+    target.insert_image(target.rect, pixmap=pixmap)
+    path = tmp_path / "scan.pdf"
+    scanned.save(path)
+
+    pages = read_pdf(path)
+    assert pages[0].ocr
+    assert "CAUTION" in pages[0].text.upper()
+
+
+def test_chunks_stay_on_their_page_and_section():
+    pages = [Page(number=index, text=text, ocr=False) for index, text in enumerate(PAGES, 1)]
+    chunks = chunk_pages(pages)
+    caution = next(chunk for chunk in chunks if "25 000" in chunk.content)
+    assert caution.page == 2
+    assert caution.section == "Article 5 : Caution provisoire"
+
+
+def test_long_text_is_split_within_limit():
+    words = " ".join(f"mot{index}" for index in range(2000))
+    chunks = chunk_pages([Page(number=4, text=words, ocr=False)])
+    assert len(chunks) > 1
+    assert all(len(chunk.content) <= MAX_CHARS for chunk in chunks)
+    assert all(chunk.page == 4 for chunk in chunks)
+
+
+def test_normalize():
+    assert math.isclose(sum(v * v for v in normalize([3.0, 4.0])), 1.0)
+
+
+needs_db = pytest.mark.skipif("TEST_DATABASE_URL" not in os.environ, reason="PostgreSQL non configuré")
+
+
+def fresh_db():
+    """Base de test vide, au schéma courant. Supprime TOUTES les tables de TEST_DATABASE_URL."""
+    connection = connect(os.environ["TEST_DATABASE_URL"])
+    connection.execute("DROP TABLE IF EXISTS chunks, documents, projects, schema_migrations")
+    connection.commit()
+    init_schema(connection, DIM)
+    return connection
+
+
+@needs_db
+def test_hybrid_search_reingest_and_project_isolation(sample_pdf):
+    with fresh_db() as connection:
+        embedder = HashEmbedder()
+        project = create_project(connection, name="Maintenance informatique")
+        other_project = create_project(connection, name="Autre appel d'offres")
+
+        first = ingest_pdf(connection, sample_pdf, embedder, project["id"])
+        second = ingest_pdf(connection, sample_pdf, embedder, project["id"])
+        assert first["document_id"] == second["document_id"]
+        count = connection.execute("SELECT count(*) FROM chunks").fetchone()[0]
+        assert count == first["chunks"]
+
+        query = "Quel est le montant de la caution provisoire ?"
+        vector = embedder.embed_query(query)
+        results = hybrid_search(connection, query, vector, limit=2, project_id=project["id"])
+        assert results[0].page == 2
+        assert results[0].filename == "rc.pdf"
+
+        stop_words_only = hybrid_search(connection, "le la de", embedder.embed_query("le la de"))
+        assert stop_words_only
+
+        assert hybrid_search(connection, query, vector, document_id=first["document_id"] + 99) == []
+        # Un autre projet ne voit jamais les documents du premier.
+        assert hybrid_search(connection, query, vector, project_id=other_project["id"]) == []
+
+        # Le même PDF peut être ajouté à un autre projet : c'est un document distinct.
+        copy = ingest_pdf(connection, sample_pdf, embedder, other_project["id"])
+        assert copy["document_id"] != first["document_id"]
+        assert hybrid_search(connection, query, vector, project_id=other_project["id"])
+
+
+@needs_db
+def test_migration_moves_old_documents_into_a_project():
+    with connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        connection.execute("DROP TABLE IF EXISTS chunks, documents, projects, schema_migrations")
+        # Schéma d'avant les projets, avec un document déjà indexé.
+        connection.execute(_migration_1(DIM))
+        connection.execute(
+            "INSERT INTO documents (filename, sha256, page_count) VALUES ('ancien.pdf', 'abc', 3)"
+        )
+        connection.commit()
+
+        assert init_schema(connection, DIM) == [1, 2]
+        projects = list_projects(connection)
+        assert [p["name"] for p in projects] == ["Documents importés"]
+        assert projects[0]["document_count"] == 1
+        assert init_schema(connection, DIM) == []  # rien à refaire au second lancement
+
+
+# --- Génération de réponse ---------------------------------------------------
+
+from ao_rag.answer import NOT_FOUND, answer_question, build_prompt, cited_numbers
+from ao_rag.retrieve import SearchResult
+
+
+class FakeGenerator:
+    """Faux LLM : enregistre le prompt reçu et renvoie une réponse fixe."""
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.prompts = []
+
+    def generate(self, system, prompt):
+        self.prompts.append(prompt)
+        return self.reply
+
+
+def test_build_prompt_numbers_sources_with_page():
+    sources = [
+        SearchResult("rc.pdf", 2, "Article 5 : Caution provisoire", "La caution est de 25 000.", 1.0),
+        SearchResult("cps.pdf", 7, None, "Délai d'exécution : 3 mois.", 0.5),
+    ]
+    prompt = build_prompt("Montant de la caution ?", sources)
+    assert '<source id="1" document="rc.pdf" page="2 | Article 5 : Caution provisoire">' in prompt
+    assert '<source id="2" document="cps.pdf" page="7">' in prompt
+    assert prompt.endswith("Question : Montant de la caution ?")
+
+
+def test_cited_numbers_dedup_and_ignore_unknown():
+    text = "Caution de 25 000 [1][3]. Délai de 3 mois [2, 1]. Voir aussi [9]."
+    assert cited_numbers(text, source_count=3) == [1, 3, 2]
+
+
+@needs_db
+def test_answer_question_end_to_end(sample_pdf):
+    with fresh_db() as connection:
+        embedder = HashEmbedder()
+        project = create_project(connection, name="AO test")
+        document_id = ingest_pdf(connection, sample_pdf, embedder, project["id"])["document_id"]
+
+        generator = FakeGenerator("La caution provisoire est de 25 000 dirhams [1].")
+        answer = answer_question(
+            connection, "Quel est le montant de la caution provisoire ?", embedder, generator,
+            project_id=project["id"],
+        )
+        assert "25 000 dirhams" in generator.prompts[0]
+        assert answer.cited == [1]
+        assert answer.sources[0].page == 2
+
+        empty = FakeGenerator("ne doit pas être appelé")
+        missing = answer_question(
+            connection, "caution", embedder, empty, document_id=document_id + 99
+        )
+        assert missing.text == NOT_FOUND and empty.prompts == []
+
+
+# --- Interface web -----------------------------------------------------------
+
+
+def web_client(tmp_path, generator=None, with_fakes=True):
+    from fastapi.testclient import TestClient
+
+    from ao_rag.config import Settings
+    from ao_rag.web import create_app
+
+    fresh_db().close()
+    settings = Settings(os.environ["TEST_DATABASE_URL"], "", "fake", DIM, "fake")
+    pdf_dir = tmp_path / "pdfs"
+    if not with_fakes:
+        return TestClient(create_app(settings, pdf_dir=pdf_dir)), pdf_dir
+    return TestClient(create_app(settings, HashEmbedder(), generator, pdf_dir)), pdf_dir
+
+
+@needs_db
+def test_web_projects_crud_and_validation(tmp_path):
+    client, _ = web_client(tmp_path)
+    assert client.get("/api/meta").json()["statuses"]["acheteur"][0] == "en_redaction"
+
+    created = client.post("/api/projects", json={
+        "name": "Fournitures de bureau", "reference": "AO 12/2026", "organization": "Commune X",
+        "deadline": "2026-12-15T10:00:00+00:00",
+    })
+    assert created.status_code == 201, created.text
+    project = created.json()
+    assert (project["role"], project["status"], project["document_count"]) == (
+        "soumissionnaire", "en_preparation", 0)
+
+    pid = project["id"]
+    assert client.patch(f"/api/projects/{pid}", json={"status": "soumis"}).json()["status"] == "soumis"
+    # Statut d'acheteur sur un projet de soumissionnaire : refusé.
+    assert client.patch(f"/api/projects/{pid}", json={"status": "publie"}).status_code == 422
+    # Changer de rôle remet un statut valide pour ce rôle.
+    switched = client.patch(f"/api/projects/{pid}", json={"role": "acheteur"}).json()
+    assert (switched["role"], switched["status"]) == ("acheteur", "en_redaction")
+    # null efface une date, mais pas le nom.
+    cleared = client.patch(f"/api/projects/{pid}", json={"deadline": None, "name": None}).json()
+    assert cleared["deadline"] is None and cleared["name"] == "Fournitures de bureau"
+
+    assert client.post("/api/projects", json={"name": ""}).status_code == 422
+    assert client.get("/api/projects/99999").status_code == 404
+    assert [p["id"] for p in client.get("/api/projects").json()] == [pid]
+
+
+@needs_db
+def test_web_upload_ask_and_delete_inside_a_project(sample_pdf, tmp_path):
+    generator = FakeGenerator("La caution provisoire est de 25 000 dirhams [1].")
+    client, pdf_dir = web_client(tmp_path, generator)
+    assert "Assistant" in client.get("/").text
+
+    pid = client.post("/api/projects", json={"name": "Maintenance"}).json()["id"]
+    other = client.post("/api/projects", json={"name": "Vide"}).json()["id"]
+    with sample_pdf.open("rb") as f:
+        uploaded = client.post(f"/api/projects/{pid}/documents",
+                               files={"file": ("rc.pdf", f, "application/pdf")})
+    assert uploaded.status_code == 200, uploaded.text
+    document_id = uploaded.json()["document_id"]
+    assert (pdf_dir / str(pid) / "rc.pdf").is_file()  # rangé dans le dossier du projet
+    assert client.get(f"/api/projects/{pid}/documents").json()[0]["filename"] == "rc.pdf"
+    assert client.get(f"/api/projects/{other}/documents").json() == []
+    assert client.get(f"/api/documents/{document_id}/file").content.startswith(b"%PDF")
+
+    question = {"query": "Montant de la caution provisoire ?"}
+    answer = client.post(f"/api/projects/{pid}/ask", json=question).json()
+    assert answer["cited"] == [1]
+    assert answer["sources"][0]["page"] == 2
+    assert [(c["text"], c["status"]) for c in answer["checks"]] == [("25 000", "ok")]
+    assert answer["sources"][0]["document_id"] == document_id
+
+    # Le projet vide ne voit pas les documents de l'autre.
+    empty = client.post(f"/api/projects/{other}/ask", json=question).json()
+    assert empty["sources"] == [] and empty["answer"] == NOT_FOUND
+
+    search = client.post(f"/api/projects/{pid}/search", json={"query": "caution", "k": 2}).json()
+    assert search["sources"][0]["page"] == 2
+
+    bad = client.post(f"/api/projects/{pid}/documents", files={"file": ("x.txt", b"hello")})
+    assert bad.status_code == 400
+    empty_pdf = client.post(f"/api/projects/{pid}/documents", files={"file": ("vide.pdf", b"")})
+    assert empty_pdf.status_code == 400 and "vide" in empty_pdf.json()["detail"]
+    assert client.delete(f"/api/documents/{document_id}").status_code == 200
+    assert client.get(f"/api/projects/{pid}/documents").json() == []
+    assert not (pdf_dir / str(pid) / "rc.pdf").exists()
+
+    # Supprimer un projet supprime ses documents et son dossier.
+    with sample_pdf.open("rb") as f:
+        client.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f, "application/pdf")})
+    assert client.delete(f"/api/projects/{pid}").status_code == 200
+    assert not (pdf_dir / str(pid)).exists()
+    assert [p["id"] for p in client.get("/api/projects").json()] == [other]
+
+
+@needs_db
+def test_web_without_api_key_reports_clear_error(tmp_path):
+    client, _ = web_client(tmp_path, with_fakes=False)
+    assert "Assistant" in client.get("/").text  # la page s'ouvre même sans clé
+    pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
+    response = client.post(f"/api/projects/{pid}/search", json={"query": "caution"})
+    assert response.status_code == 400
+    assert "GEMINI_API_KEY" in response.json()["detail"]
+
+
+def _fake_generator(behaviour, calls):
+    from types import SimpleNamespace
+
+    from ao_rag.answer import GeminiGenerator
+
+    def generate_content(model, contents, config):
+        calls.append(model)
+        result = behaviour[model]
+        if isinstance(result, Exception):
+            raise result
+        return SimpleNamespace(text=result)
+
+    generator = GeminiGenerator("fausse-cle", "principal", "secours")
+    generator.client = SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
+    return generator
+
+
+def test_generator_falls_back_and_skips_overloaded_primary(monkeypatch):
+    from google.genai import errors
+
+    from ao_rag import retry
+
+    monkeypatch.setattr(retry.time, "sleep", lambda _seconds: None)
+    calls = []
+    overloaded = errors.ServerError(503, {"error": {"message": "high demand"}})
+    generator = _fake_generator({"principal": overloaded, "secours": " Réponse [1] "}, calls)
+
+    assert generator.generate("système", "prompt") == "Réponse [1]"
+    assert calls == ["principal", "secours"]
+    # Question suivante : le principal vient d'échouer, on va directement au secours.
+    generator.generate("système", "prompt")
+    assert calls == ["principal", "secours", "secours"]
+
+
+def test_generator_reports_unavailable_when_all_models_time_out(monkeypatch):
+    from ao_rag import retry
+    from ao_rag.answer import GenerationUnavailable
+
+    monkeypatch.setattr(retry.time, "sleep", lambda _seconds: None)
+    # Le type exact levé par le SDK installé (httpx2 pour google-genai 3.x).
+    timeout = retry.TIMEOUT_ERRORS[-1]("trop long")
+    generator = _fake_generator({"principal": timeout, "secours": timeout}, [])
+    with pytest.raises(GenerationUnavailable):
+        generator.generate("système", "prompt")
+
+
+# --- Vérification des chiffres et dates --------------------------------------
+
+VERIFY_SOURCES = [
+    SearchResult("rc.pdf", 2, "Article 5 : Caution provisoire",
+                 "La caution provisoire est fixée à 25.000,00 dirhams, soit 1,5 % du montant.", 1.0),
+    SearchResult("rc.pdf", 3, "Article 9 : Date limite",
+                 "Les plis doivent être déposés avant le 15/12/2026 à 10h00.", 0.9),
+    SearchResult("cps.pdf", 7, None,
+                 "Le délai d'exécution est de trois mois. Pénalité : 125 000 dirhams.", 0.5),
+]
+
+
+def _statuses(answer):
+    from ao_rag.verify import verify_answer
+
+    return [(c.text, c.status) for c in verify_answer(answer, VERIFY_SOURCES)]
+
+
+def test_verify_accepts_equivalent_writings():
+    answer = ("La caution est de 25 000 dirhams (1,5 %) [1]. Dépôt avant le 15 décembre 2026 "
+              "à 10 heures [2]. Le délai est de 3 mois [3].")
+    assert _statuses(answer) == [
+        ("25 000", "ok"), ("1,5", "ok"), ("15 décembre 2026", "ok"), ("10 heures", "ok"), ("3", "ok"),
+    ]
+
+
+def test_verify_flags_altered_values_and_wrong_citations():
+    answer = ("La date limite est le 16 décembre 2026 [2]. La pénalité est de 25 000 dirhams [3]. "
+              "Le prix est de 12 000 dirhams. Le délai est de 3 mois.")
+    assert _statuses(answer) == [
+        ("16 décembre 2026", "missing"),  # date modifiée
+        ("25 000", "other"),  # [3] contient 125 000, pas 25 000 : c'est [1] qui le contient
+        ("12 000", "missing"),  # inventé
+        ("3", "uncited"),  # juste, mais sans citation
+    ]
+
+
+def test_verify_ignores_citation_markers_and_reads_trailing_citation():
+    assert _statuses("Caution de 25 000 dirhams. [1]") == [("25 000", "ok")]
+    assert _statuses("Je ne trouve pas cette information [2].") == []

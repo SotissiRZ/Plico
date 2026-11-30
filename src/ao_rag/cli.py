@@ -1,0 +1,119 @@
+import argparse
+from pathlib import Path
+
+from ao_rag.answer import GenerationUnavailable, GeminiGenerator, answer_question
+from ao_rag.config import load_settings
+from ao_rag.db import ROLES, connect, create_project, init_schema, list_projects
+from ao_rag.embeddings import GeminiEmbedder
+from ao_rag.ingest import ingest_pdf
+from ao_rag.retrieve import hybrid_search
+from ao_rag.verify import STATUS_LABELS
+
+
+def pdf_paths(inputs: list[str]) -> list[Path]:
+    paths: list[Path] = []
+    for item in inputs:
+        path = Path(item)
+        paths.extend(sorted(path.glob("*.pdf")) if path.is_dir() else [path])
+    return paths
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="ao_rag")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("init-db", help="Crée ou met à jour les tables")
+    commands.add_parser("projects", help="Liste les projets")
+    new_project = commands.add_parser("project-create", help="Crée un projet")
+    new_project.add_argument("name")
+    new_project.add_argument("--role", choices=list(ROLES), default="soumissionnaire")
+    new_project.add_argument("--reference")
+    new_project.add_argument("--organization", help="Maître d'ouvrage")
+    ingest = commands.add_parser("ingest", help="Indexe des PDF ou un dossier dans un projet")
+    ingest.add_argument("paths", nargs="+")
+    ingest.add_argument("--project", type=int, required=True, help="Identifiant du projet")
+    search = commands.add_parser("search", help="Cherche les passages pertinents")
+    search.add_argument("query")
+    search.add_argument("-k", type=int, default=5)
+    search.add_argument("--document-id", type=int)
+    search.add_argument("--project", type=int)
+    ask = commands.add_parser("ask", help="Répond à une question en citant les sources")
+    ask.add_argument("question")
+    ask.add_argument("-k", type=int, default=8)
+    ask.add_argument("--document-id", type=int)
+    ask.add_argument("--project", type=int)
+    serve = commands.add_parser("serve", help="Lance l'interface web")
+    serve.add_argument("--port", type=int, default=8000)
+    args = parser.parse_args()
+
+    if args.command == "serve":
+        import uvicorn
+
+        from ao_rag.web import create_app
+
+        print(f"Interface : http://127.0.0.1:{args.port}")
+        uvicorn.run(create_app(), host="127.0.0.1", port=args.port)
+        return
+
+    settings = load_settings()
+    with connect(settings.database_url) as connection:
+        if args.command == "init-db":
+            applied = init_schema(connection, settings.embedding_dim)
+            print(f"Migrations appliquées : {applied}" if applied else "Base déjà à jour.")
+            return
+        if args.command == "projects":
+            for p in list_projects(connection):
+                print(f"{p['id']:>4}  {p['name']}  [{p['role']}, {p['status']}]  "
+                      f"{p['document_count']} document(s)")
+            return
+        if args.command == "project-create":
+            project = create_project(
+                connection, name=args.name, role=args.role,
+                reference=args.reference, organization=args.organization,
+            )
+            print(f"Projet {project['id']} créé : {project['name']}")
+            return
+
+        embedder = GeminiEmbedder(
+            settings.gemini_api_key, settings.embedding_model, settings.embedding_dim
+        )
+        if args.command == "ingest":
+            for path in pdf_paths(args.paths):
+                result = ingest_pdf(connection, path, embedder, args.project)
+                print(
+                    f"{result['filename']} : {result['pages']} pages "
+                    f"({result['ocr_pages']} OCR), {result['chunks']} morceaux"
+                )
+        elif args.command == "ask":
+            generator = GeminiGenerator(
+                settings.gemini_api_key, settings.generation_model, settings.fallback_model
+            )
+            try:
+                answer = answer_question(
+                    connection, args.question, embedder, generator,
+                    args.k, args.document_id, args.project,
+                )
+            except GenerationUnavailable as error:
+                raise SystemExit(str(error)) from error
+            print(answer.text)
+            if answer.cited:
+                print("\nSources :")
+                for number in answer.cited:
+                    source = answer.sources[number - 1]
+                    section = f" | {source.section}" if source.section else ""
+                    print(f"  [{number}] {source.filename}, page {source.page}{section}")
+            if answer.checks:
+                problems = [c for c in answer.checks if c.status != "ok"]
+                print(f"\nChiffres et dates : {len(answer.checks) - len(problems)}"
+                      f"/{len(answer.checks)} vérifiés dans la source citée")
+                for check in problems:
+                    where = f" (trouvé dans {check.found_in})" if check.found_in else ""
+                    print(f"  ⚠ « {check.text} » : {STATUS_LABELS[check.status]}{where}")
+        else:
+            results = hybrid_search(
+                connection, args.query, embedder.embed_query(args.query),
+                args.k, args.document_id, args.project,
+            )
+            for number, result in enumerate(results, start=1):
+                section = f" | {result.section}" if result.section else ""
+                print(f"\n[{number}] {result.filename}, page {result.page}{section}")
+                print(result.content)

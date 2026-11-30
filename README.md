@@ -1,0 +1,81 @@
+# Assistant d'analyse d'appels d'offres
+
+Assistant pour analyser des appels d'offres, côté soumissionnaire comme côté acheteur. Chaque appel d'offres est un **projet** qui regroupe ses documents ; les réponses citent le document et la page d'origine, et leurs chiffres sont vérifiés.
+
+## Déjà en place
+
+- Projets : un par appel d'offres, avec rôle (soumissionnaire ou acheteur), statut, référence, maître d'ouvrage, date limite ; recherche et questions limitées au projet ouvert
+- Lecture des PDF page par page, avec OCR français pour les pages scannées
+- Découpage qui conserve la page et l'article
+- Embeddings Gemini stockés dans PostgreSQL/pgvector
+- Recherche hybride : vecteurs + plein texte français, fusionnés par Reciprocal Rank Fusion
+- Vérification automatique des chiffres et dates de chaque réponse dans la source citée
+- Interface web locale : liste des projets, création et suivi, documents par projet, questions, sources cliquables
+- Réponse rédigée par Gemini à partir des seuls passages retrouvés, avec citations [n] vers fichier et page
+
+## Installation
+
+Prérequis : Python 3.11+, Docker et Tesseract avec la langue française.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows : .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env             # puis ajoute GEMINI_API_KEY dans .env
+docker compose up -d
+export PYTHONPATH=src            # Windows PowerShell : $env:PYTHONPATH="src"
+python -m ao_rag init-db
+```
+
+## Utilisation
+
+### Interface web
+
+```bash
+python -m ao_rag serve
+```
+
+Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents, puis pose tes questions dans l'onglet Questions. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. Le mode « Passages seuls » affiche la recherche brute, sans appel au modèle de génération.
+
+### Ligne de commande
+
+```bash
+python -m ao_rag project-create "Maintenance informatique" --reference "AO 12/2026"
+python -m ao_rag projects                                   # liste, avec les identifiants
+python -m ao_rag ingest chemin/vers/pdfs --project 1
+python -m ao_rag search "Quel est le montant de la caution provisoire ?" --project 1
+python -m ao_rag ask "Quel est le montant de la caution provisoire ?" --project 1
+```
+
+`ask` affiche la réponse, les sources citées et la vérification des chiffres. Options : `-k` (nombre de passages envoyés au modèle, 8 par défaut), `--project` et `--document-id` pour limiter la recherche.
+
+### Mise à jour de la base
+
+`python -m ao_rag init-db` applique les migrations qui manquent (table `schema_migrations`) ; à relancer après chaque mise à jour du code. Les documents indexés avant l'arrivée des projets sont rangés dans un projet « Documents importés ».
+
+## Tests
+
+```bash
+pytest
+```
+
+Les tests sur base réelle (recherche, réponse, interface web) s'exécutent si `TEST_DATABASE_URL` est défini, par exemple :
+
+```bash
+docker compose exec db psql -U ao -c "CREATE DATABASE ao_test"
+TEST_DATABASE_URL=postgresql://ao:ao@localhost:5433/ao_test pytest
+```
+
+Ces tests n'appellent pas Gemini : ils utilisent de faux modèles locaux. Il supprime les tables de cette base : utilise une base dédiée aux tests.
+
+## Choix techniques
+
+- **Projet = périmètre** : un même PDF peut être dans deux projets (un document distinct par projet). La recherche filtre par projet ; avec ce filtre, pgvector ≥ 0.8 poursuit le parcours de l'index HNSW (`hnsw.iterative_scan`) pour ne pas renvoyer trop peu de résultats. Les fichiers sont rangés dans `data/pdfs/<projet>/`.
+- **Un morceau reste sur une page** : la citation de page est exacte.
+- **Recherche hybride** : les vecteurs comprennent les reformulations, les mots-clés retrouvent les termes exacts comme « caution provisoire ».
+- **RRF** : fusionne deux classements dont les scores ne sont pas comparables.
+- **Vecteurs normalisés** : nécessaire avec une dimension réduite à 768.
+- **Réponse ancrée** : le modèle ne reçoit que les passages retrouvés, numérotés ; il doit citer [n] et dire qu'il ne sait pas si l'information n'y est pas. Seules les sources réellement citées sont affichées.
+- **Température basse et réflexion légère** : on veut recopier fidèlement montants et dates, pas de créativité. Le modèle se change via `GENERATION_MODEL`.
+- **Vérification sans IA des chiffres et dates** : chaque montant, nombre, pourcentage, date et heure de la réponse est recherché dans le passage cité, en tolérant les écritures équivalentes (« 25 000 » = « 25.000,00 », « 15/12/2026 » = « 15 décembre 2026 », « 10h00 » = « 10 heures », « 3 » = « trois »). Statuts : vérifié, présent dans une autre source (citation fausse), sans citation, introuvable. Elle détecte une valeur mal recopiée ou mal citée, mais pas une valeur juste attribuée au mauvais lot : la lecture du passage reste nécessaire.
+- **Modèle de secours** : si le modèle principal est surchargé (503) après 2 tentatives, la question part sur `GENERATION_FALLBACK_MODEL` (`gemini-3.5-flash-lite` : capacité séparée, réponse en ~1 s), et le principal est évité pendant 10 minutes. Chaque appel est limité à 25 s.
