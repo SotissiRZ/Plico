@@ -679,7 +679,7 @@ function renderThread() {
 function replyHtml(question, r, open) {
   const understood = r.standalone && r.standalone !== question
     ? `<div class="understood">Compris comme : « ${esc(r.standalone)} »</div>` : "";
-  return understood + (r.mode === "search" ? renderSearch(r, open) : renderAsk(r, open));
+  return understood + (r.mode === "search" ? renderSearch(r, open) : renderAsk(r));
 }
 
 async function send(text) {
@@ -784,7 +784,8 @@ function checkSummary(checks) {
     <ul>${items}</ul></div>`;
 }
 
-function renderAsk(r, open = true) {
+// Sources repliées : la réponse d'abord ; un clic sur [n] ou sur le résumé les déplie.
+function renderAsk(r) {
   const cited = new Set(r.cited);
   const citedCards = r.cited.map((n) => sourceCard(r.sources[n - 1], n, true)).join("");
   const others = r.sources.map((s, i) => [s, i + 1]).filter(([, n]) => !cited.has(n));
@@ -795,7 +796,7 @@ function renderAsk(r, open = true) {
         <span class="fact other">autre source</span><span class="fact uncited">sans citation</span>
         <span class="fact missing">introuvable</span> · survole une valeur pour le détail</div>` : ""}
     </div>
-    ${citedCards ? `<details ${open ? "open" : ""}><summary>Sources citées (${r.cited.length})</summary>
+    ${citedCards ? `<details><summary>Voir les sources citées (${r.cited.length})</summary>
       ${citedCards}</details>` : ""}
     ${others.length ? `<details><summary>Autres passages envoyés au modèle (${others.length})</summary>
       ${others.map(([s, n]) => sourceCard(s, n, false)).join("")}</details>` : ""}`;
