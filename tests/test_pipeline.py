@@ -108,7 +108,7 @@ needs_db = pytest.mark.skipif("TEST_DATABASE_URL" not in os.environ, reason="Pos
 def fresh_db():
     """Base de test vide, au schéma courant. Supprime TOUTES les tables de TEST_DATABASE_URL."""
     connection = connect(os.environ["TEST_DATABASE_URL"])
-    connection.execute("DROP TABLE IF EXISTS chunks, documents, projects, schema_migrations")
+    connection.execute("DROP TABLE IF EXISTS messages, conversations, chunks, documents, projects, schema_migrations")
     connection.commit()
     init_schema(connection, DIM)
     return connection
@@ -149,7 +149,7 @@ def test_hybrid_search_reingest_and_project_isolation(sample_pdf):
 @needs_db
 def test_migration_moves_old_documents_into_a_project():
     with connect(os.environ["TEST_DATABASE_URL"]) as connection:
-        connection.execute("DROP TABLE IF EXISTS chunks, documents, projects, schema_migrations")
+        connection.execute("DROP TABLE IF EXISTS messages, conversations, chunks, documents, projects, schema_migrations")
         # Schéma d'avant les projets, avec un document déjà indexé.
         connection.execute(_migration_1(DIM))
         connection.execute(
@@ -157,7 +157,7 @@ def test_migration_moves_old_documents_into_a_project():
         )
         connection.commit()
 
-        assert init_schema(connection, DIM) == [1, 2]
+        assert init_schema(connection, DIM) == [1, 2, 3]
         projects = list_projects(connection)
         assert [p["name"] for p in projects] == ["Documents importés"]
         assert projects[0]["document_count"] == 1
@@ -541,3 +541,103 @@ def test_web_turns_every_error_into_a_readable_message(sample_pdf, tmp_path, mon
     down = client_with(None, "postgresql://ao:ao@127.0.0.1:1/ao?connect_timeout=2")
     response = down.get("/api/projects")
     assert response.status_code == 503 and "base de données" in response.json()["detail"]
+
+
+# --- Conversation ------------------------------------------------------------------
+
+from ao_rag.answer import GenerationUnavailable
+from ao_rag.conversation import CONDENSE_INSTRUCTION, condense_question, history_from_messages
+
+
+class ChatGenerator:
+    """Faux LLM qui distingue la reformulation de la rédaction de la réponse."""
+
+    def __init__(self, rewrites, answers):
+        self.rewrites, self.answers = list(rewrites), list(answers)
+        self.calls = []  # (type d'appel, prompt)
+
+    def generate(self, system, prompt):
+        kind = "condense" if system == CONDENSE_INSTRUCTION else "answer"
+        self.calls.append((kind, prompt))
+        return (self.rewrites if kind == "condense" else self.answers).pop(0)
+
+
+def test_condense_question_uses_history_and_has_safe_fallbacks():
+    history = [("Quel est le montant de la caution provisoire du lot 1 ?",
+                "La caution provisoire du lot 1 est de 25 000 dirhams [1].")]
+    assert condense_question("Bonjour ?", [], ChatGenerator([], [])) == "Bonjour ?"  # pas d'appel
+
+    generator = ChatGenerator(["« Quel est le montant de la caution provisoire du lot 2 ? »"], [])
+    assert condense_question("Et pour le lot 2 ?", history, generator) == (
+        "Quel est le montant de la caution provisoire du lot 2 ?")
+    prompt = generator.calls[0][1]
+    assert "caution provisoire du lot 1" in prompt and "[1]" not in prompt  # citations retirées
+
+    class Down:
+        def generate(self, system, prompt):
+            raise GenerationUnavailable("indisponible")
+
+    # Sans IA : la question précédente donne au moins le sujet à la recherche.
+    assert condense_question("Et pour le lot 2 ?", history, Down()) == (
+        "Quel est le montant de la caution provisoire du lot 1 ? Et pour le lot 2 ?")
+    assert condense_question("Et ?", history, ChatGenerator([""], [])) == "Et ?"
+
+
+def test_history_keeps_last_written_answers_only():
+    messages = []
+    for index in range(5):
+        messages += [{"role": "user", "content": f"q{index}"},
+                     {"role": "assistant", "content": f"r{index}",
+                      "payload": {"mode": "search" if index == 4 else "ask"}}]
+    assert history_from_messages(messages) == [("q1", "r1"), ("q2", "r2"), ("q3", "r3")]
+
+
+@needs_db
+def test_web_conversation_follow_up_question(sample_pdf, tmp_path):
+    generator = ChatGenerator(
+        rewrites=["Quelle est la date limite de dépôt des plis ?"],
+        answers=["La caution provisoire est de 25 000 dirhams [1].",
+                 "Les plis doivent être déposés avant le 15 décembre 2026 à 10 heures [1]."],
+    )
+    client, _ = web_client(tmp_path, generator)
+    pid = client.post("/api/projects", json={"name": "Conversation"}).json()["id"]
+    other = client.post("/api/projects", json={"name": "Autre"}).json()["id"]
+    with sample_pdf.open("rb") as f:
+        client.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f, "application/pdf")})
+
+    first = client.post(f"/api/projects/{pid}/ask", json={"query": "Montant de la caution ?"}).json()
+    cid = first["conversation_id"]
+    assert first["standalone"] == "Montant de la caution ?"  # 1re question : pas de reformulation
+    assert [kind for kind, _ in generator.calls] == ["answer"]
+
+    second = client.post(f"/api/projects/{pid}/ask",
+                         json={"query": "Et pour le dépôt ?", "conversation_id": cid}).json()
+    assert second["conversation_id"] == cid
+    assert second["standalone"] == "Quelle est la date limite de dépôt des plis ?"
+    assert [kind for kind, _ in generator.calls] == ["answer", "condense", "answer"]
+    assert "Montant de la caution ?" in generator.calls[1][1]  # l'historique est transmis
+    # La recherche et la réponse utilisent la question reformulée.
+    assert "Question : Quelle est la date limite de dépôt des plis ?" in generator.calls[2][1]
+    assert second["sources"][0]["page"] == 3
+    assert [(c["text"], c["status"]) for c in second["checks"]][0] == ("15 décembre 2026", "ok")
+
+    listed = client.get(f"/api/projects/{pid}/conversations").json()
+    assert [(c["id"], c["title"], c["question_count"]) for c in listed] == [
+        (cid, "Montant de la caution ?", 2)]
+    messages = client.get(f"/api/conversations/{cid}").json()["messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant"] * 2
+    assert messages[3]["payload"]["standalone"] == second["standalone"]
+
+    # Recherche brute : enregistrée dans la conversation, sans appel au modèle.
+    search = client.post(f"/api/projects/{pid}/search",
+                         json={"query": "caution", "conversation_id": cid}).json()
+    assert search["mode"] == "search" and len(generator.calls) == 3
+
+    # Cloisonnement : la conversation d'un projet n'est pas utilisable depuis un autre.
+    stolen = client.post(f"/api/projects/{other}/ask", json={"query": "x", "conversation_id": cid})
+    assert stolen.status_code == 404
+    # Une question qui échoue ne crée pas de conversation vide.
+    assert client.get(f"/api/projects/{other}/conversations").json() == []
+
+    assert client.delete(f"/api/conversations/{cid}").status_code == 200
+    assert client.get(f"/api/conversations/{cid}").status_code == 404

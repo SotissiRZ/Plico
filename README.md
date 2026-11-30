@@ -12,6 +12,7 @@ Assistant pour analyser des appels d'offres, côté soumissionnaire comme côté
 - Vérification automatique des chiffres et dates de chaque réponse dans la source citée
 - Interface web locale : liste des projets, création et suivi, documents par projet, questions, sources cliquables
 - Réponse rédigée par Gemini à partir des seuls passages retrouvés, avec citations [n] vers fichier et page
+- Conversations : les questions s'enchaînent comme avec un chatbot (« et pour le lot 2 ? »), chaque conversation est enregistrée dans son projet
 - Gestion des erreurs : messages clairs en français (fichier invalide, Gemini indisponible, base arrêtée…), sans jamais exposer de détail interne
 
 ## Feuille de route
@@ -48,7 +49,7 @@ python -m ao_rag init-db
 python -m ao_rag serve
 ```
 
-Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier), puis pose tes questions dans l'onglet Questions. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. Le mode « Passages seuls » affiche la recherche brute, sans appel au modèle de génération.
+Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier), puis pose tes questions dans l'onglet Questions. Tu peux enchaîner les questions : l'assistant garde le fil, affiche la question telle qu'il l'a comprise, et les conversations précédentes restent accessibles dans la liste en haut. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. Le mode « Passages seuls » affiche la recherche brute, sans appel au modèle de génération.
 
 ### Ligne de commande
 
@@ -58,6 +59,7 @@ python -m ao_rag projects                                   # liste, avec les id
 python -m ao_rag ingest chemin/vers/pdfs --project 1
 python -m ao_rag search "Quel est le montant de la caution provisoire ?" --project 1
 python -m ao_rag ask "Quel est le montant de la caution provisoire ?" --project 1
+python -m ao_rag chat --project 1                           # conversation dans le terminal
 ```
 
 `ask` affiche la réponse, les sources citées et la vérification des chiffres. Options : `-k` (nombre de passages envoyés au modèle, 8 par défaut), `--project` et `--document-id` pour limiter la recherche.
@@ -100,6 +102,7 @@ Les appels à Gemini sont relancés automatiquement sur les erreurs temporaires.
 ## Choix techniques
 
 - **Projet = périmètre** : un même PDF peut être dans deux projets (un document distinct par projet). La recherche filtre par projet ; avec ce filtre, pgvector ≥ 0.8 poursuit le parcours de l'index HNSW (`hnsw.iterative_scan`) pour ne pas renvoyer trop peu de résultats. Les fichiers sont rangés dans `data/pdfs/<projet>/`.
+- **Conversation par reformulation** : la recherche ne connaît que la question qu'on lui donne, et « Et pour le lot 2 ? » ne contient pas le mot « caution ». Avant de chercher, le modèle réécrit donc la question pour qu'elle se comprenne seule, à partir des 3 derniers échanges. Cette version sert à la recherche et à la réponse, et l'interface l'affiche (« Compris comme : … »). L'historique sert seulement à comprendre la question, jamais de source : les faits viennent des passages retrouvés à chaque tour, cités et vérifiés. Si la reformulation échoue, la question précédente est ajoutée à la recherche. Le mode « Passages seuls » reste sans IA : chaque question y est prise telle quelle.
 - **Un morceau reste sur une page** : la citation de page est exacte.
 - **Recherche hybride** : les vecteurs comprennent les reformulations, les mots-clés retrouvent les termes exacts comme « caution provisoire ».
 - **RRF** : fusionne deux classements dont les scores ne sont pas comparables.

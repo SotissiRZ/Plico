@@ -25,9 +25,11 @@
 
   /* --- Mise en page --- */
   .app { display: grid; grid-template-columns: 300px 1fr; min-height: 100vh; }
-  @media (max-width: 860px) { .app { grid-template-columns: 1fr; } .sidebar { border-right: none; } }
+  @media (max-width: 860px) { .app { grid-template-columns: 1fr; }
+    .sidebar { border-right: none; position: static; height: auto; } }
   .sidebar { background: var(--panel); border-right: 1px solid var(--line); padding: 16px;
-             display: flex; flex-direction: column; gap: 12px; }
+             display: flex; flex-direction: column; gap: 12px;
+             position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; }
   .brand { font-weight: 700; font-size: 16px; }
   .brand small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
   .project-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px;
@@ -160,6 +162,16 @@
            padding: 10px 36px 10px 14px; box-shadow: 0 6px 20px rgba(0,0,0,.12); position: relative; }
   .toast button { position: absolute; top: 4px; right: 4px; border: none; background: none; padding: 4px 8px; }
   .warn { color: #9a6700; }
+  /* --- Conversation --- */
+  .chat-bar { display: flex; gap: 8px; align-items: center; }
+  .chat-bar select { flex: 1; min-width: 0; }
+  .thread { display: flex; flex-direction: column; gap: 22px; margin: 14px 0; }
+  .turn { display: flex; flex-direction: column; gap: 8px; }
+  .bubble { align-self: flex-end; max-width: 80%; background: var(--accent); color: #fff; padding: 9px 14px;
+            border-radius: 14px 14px 4px 14px; white-space: pre-wrap; }
+  .understood { font-size: 13px; color: var(--muted); font-style: italic; }
+  .composer { position: sticky; bottom: 0; z-index: 5; box-shadow: 0 -6px 18px rgba(0,0,0,.07); }
+  .composer textarea { min-height: 64px; }
   .uploads li { transition: opacity .4s; }
   .uploads li.gone { opacity: 0; }
   .uploads .close { border: none; background: none; padding: 0 6px; margin-left: 4px; color: var(--muted); }
@@ -229,7 +241,9 @@ const EXAMPLES = {
 };
 
 const state = {meta: null, projects: [], project: null, documents: [], tab: "questions", mode: "ask",
-               docFilter: null, uploading: 0};
+               docFilter: null, uploading: 0,
+               // Conversation ouverte : undefined = pas encore choisie, null = nouvelle.
+               conversationId: undefined, conversations: [], messages: []};
 
 async function api(path, options = {}) {
   if (options.json !== undefined) {
@@ -320,6 +334,7 @@ async function render() {
   try {
     if (state.project?.id !== id) {
       state.docFilter = null;
+      state.conversationId = undefined; state.conversations = []; state.messages = [];
       $("#main").innerHTML = `<p class="muted"><span class="spinner"></span>Chargement du projet…</p>`;
     }
     [state.project, state.documents] = await Promise.all([
@@ -540,7 +555,9 @@ async function uploadFiles(files) {
   }
 }
 
-// --- Onglet Questions --------------------------------------------------------
+// --- Onglet Questions : une conversation ----------------------------------------
+// Chaque question est envoyée avec l'identifiant de la conversation : le serveur relit
+// l'historique et reformule la question si elle y fait référence (« et pour le lot 2 ? »).
 function renderQuestions() {
   const docs = state.documents;
   if (!docs.length) {
@@ -550,12 +567,20 @@ function renderQuestions() {
     return;
   }
   $("#tab").innerHTML = `
-    <div class="panel">
-      <textarea id="question" placeholder="Pose une question sur ce dossier…"></textarea>
+    <div class="chat-bar">
+      <select id="conv-select" aria-label="Conversation"></select>
+      <button id="conv-new" type="button">+ Nouvelle conversation</button>
+      <button id="conv-delete" type="button" class="danger">Supprimer</button>
+    </div>
+    <div id="thread" class="thread"><p class="muted"><span class="spinner"></span>Chargement…</p></div>
+    <div class="panel composer">
+      <textarea id="question" placeholder="Pose une question… puis enchaîne : « et pour le lot 2 ? »"></textarea>
       <div class="row">
         <div class="seg" role="group" aria-label="Mode">
-          <button type="button" data-mode="ask" class="${state.mode === "ask" ? "on" : ""}">Réponse rédigée</button>
-          <button type="button" data-mode="search" class="${state.mode === "search" ? "on" : ""}">Passages seuls</button>
+          <button type="button" data-mode="ask" class="${state.mode === "ask" ? "on" : ""}"
+            title="L'IA rédige une réponse sourcée et tient compte de la conversation">Réponse rédigée</button>
+          <button type="button" data-mode="search" class="${state.mode === "search" ? "on" : ""}"
+            title="Recherche sans IA : chaque question est prise telle quelle">Passages seuls</button>
         </div>
         <label>Dans
           <select id="doc-filter"><option value="">tous les documents (${docs.length})</option>
@@ -565,65 +590,146 @@ function renderQuestions() {
           <select id="k"><option>5</option><option selected>8</option><option>12</option><option>20</option></select></label>
         <button id="go" class="primary" style="margin-left:auto">Envoyer</button>
       </div>
-      <div class="examples">${EXAMPLES[state.project.role].map((q) =>
-        `<button type="button">${esc(q)}</button>`).join("")}</div>
-    </div>
-    <div id="result"></div>`;
+    </div>`;
   $("#tab").querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => {
     state.mode = b.dataset.mode;
     $("#tab").querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b));
   }));
-  $("#tab").querySelectorAll(".examples button").forEach((b) => b.addEventListener("click", () => {
-    $("#question").value = b.textContent; send();
-  }));
   $("#doc-filter").addEventListener("change", (e) => { state.docFilter = e.target.value ? Number(e.target.value) : null; });
-  $("#go").addEventListener("click", send);
+  $("#go").addEventListener("click", () => send());
   $("#question").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
   });
-  $("#result").addEventListener("click", (e) => {
+  $("#conv-select").addEventListener("change", (e) => {
+    state.conversationId = e.target.value ? Number(e.target.value) : null;
+    loadConversation();
+  });
+  $("#conv-new").addEventListener("click", () => {
+    state.conversationId = null; state.messages = [];
+    renderConversationBar(); renderThread(); $("#question").focus();
+  });
+  $("#conv-delete").addEventListener("click", async () => {
+    if (!confirm("Supprimer cette conversation ?")) return;
+    try { await api(`/api/conversations/${state.conversationId}`, {method: "DELETE"}); }
+    catch (error) { return showError(error.message); }
+    state.conversationId = undefined;
+    loadConversation();
+  });
+  // Pastilles [n] : chaque réponse a ses propres sources, on cherche dans le même échange.
+  $("#thread").addEventListener("click", (e) => {
     const n = e.target.dataset?.src;
-    if (!n) return;
-    const card = $(`#src-${n}`);
-    card.closest("details")?.setAttribute("open", "");
+    const card = n && e.target.closest(".turn")?.querySelector(`[data-card="${n}"]`);
+    if (!card) return;
+    for (let d = card.closest("details"); d; d = d.parentElement.closest("details")) d.open = true;
     card.scrollIntoView({behavior: "smooth", block: "center"});
     card.classList.add("flash");
     setTimeout(() => card.classList.remove("flash"), 1200);
   });
+  loadConversation();
   $("#question").focus();
 }
 
-async function send() {
-  const query = $("#question").value.trim();
+async function loadConversation() {
+  const projectId = state.project.id;
+  try {
+    state.conversations = await api(`/api/projects/${projectId}/conversations`);
+    if (state.conversationId === undefined) state.conversationId = state.conversations[0]?.id ?? null;
+    if (!state.conversations.some((c) => c.id === state.conversationId)) state.conversationId = null;
+    state.messages = state.conversationId
+      ? (await api(`/api/conversations/${state.conversationId}`)).messages : [];
+  } catch (error) {
+    showError(error.message);
+    state.messages = [];
+  }
+  if (state.project?.id !== projectId || !$("#thread")) return;  // on a changé de page entre-temps
+  renderConversationBar();
+  renderThread();
+}
+
+function renderConversationBar() {
+  const options = state.conversations.map((c) => `<option value="${c.id}" ${c.id === state.conversationId ? "selected" : ""}>`
+    + `${esc(c.title)} · ${c.question_count} question${c.question_count > 1 ? "s" : ""}</option>`);
+  if (!state.conversationId) options.unshift(`<option value="" selected>Nouvelle conversation</option>`);
+  $("#conv-select").innerHTML = options.join("");
+  $("#conv-delete").hidden = !state.conversationId;
+}
+
+function renderThread() {
+  const thread = $("#thread");
+  if (!state.messages.length) {
+    thread.innerHTML = `<div class="panel">
+      <p style="margin-top:0">Pose une question sur le dossier. L'assistant garde le fil de la conversation :
+      tu peux enchaîner avec « et pour le lot 2 ? » ou « détaille le deuxième point ».</p>
+      <div class="examples">${EXAMPLES[state.project.role].map((q) =>
+        `<button type="button">${esc(q)}</button>`).join("")}</div></div>`;
+    thread.querySelectorAll(".examples button").forEach((b) => b.addEventListener("click", () => send(b.textContent)));
+    return;
+  }
+  const last = state.messages.length - 2;
+  let html = "";
+  for (let i = 0; i < state.messages.length; i += 2) {  // toujours par paires question / réponse
+    const question = state.messages[i].content;
+    html += `<section class="turn"><div class="bubble">${esc(question)}</div>`
+      + replyHtml(question, state.messages[i + 1]?.payload || {}, i === last) + `</section>`;
+  }
+  thread.innerHTML = html;
+  thread.lastElementChild.scrollIntoView({block: "start"});
+}
+
+function replyHtml(question, r, open) {
+  const understood = r.standalone && r.standalone !== question
+    ? `<div class="understood">Compris comme : « ${esc(r.standalone)} »</div>` : "";
+  return understood + (r.mode === "search" ? renderSearch(r, open) : renderAsk(r, open));
+}
+
+async function send(text) {
+  const query = (text ?? $("#question").value).trim();
   if (!query) return $("#question").focus();
+  const projectId = state.project.id, mode = state.mode;
   const button = $("#go");
-  const result = $("#result");
   button.disabled = true;
-  result.innerHTML = `<div class="panel"><span class="spinner"></span>`
-    + (state.mode === "ask" ? "Recherche des passages et rédaction de la réponse…" : "Recherche…")
-    + ` <span id="elapsed" class="muted"></span></div>`;
+  $("#question").value = "";
+  if (!state.messages.length) $("#thread").innerHTML = "";
+  $("#thread").querySelectorAll("details[open]").forEach((d) => d.removeAttribute("open"));
+  const turn = document.createElement("section");
+  turn.className = "turn";
+  turn.innerHTML = `<div class="bubble">${esc(query)}</div><div class="panel pending"><span class="spinner"></span>`
+    + (mode === "search" ? "Recherche…"
+      : state.conversationId ? "Lecture du fil, recherche et rédaction…" : "Recherche des passages et rédaction…")
+    + ` <span class="elapsed muted"></span></div>`;
+  $("#thread").append(turn);
+  turn.scrollIntoView({behavior: "smooth", block: "start"});
   const started = Date.now();
   const timer = setInterval(() => {
-    const el = $("#elapsed");
+    const el = turn.querySelector(".elapsed");
     if (el) el.textContent = `${Math.round((Date.now() - started) / 1000)} s`;
   }, 1000);
   try {
-    const r = await api(`/api/projects/${state.project.id}/${state.mode}`, {
-      method: "POST", json: {query, k: Number($("#k").value), document_id: state.docFilter},
+    const r = await api(`/api/projects/${projectId}/${mode}`, {
+      method: "POST",
+      json: {query, k: Number($("#k").value), document_id: state.docFilter, conversation_id: state.conversationId},
     });
-    result.innerHTML = state.mode === "ask" ? renderAsk(r) : renderSearch(r);
+    if (state.project?.id !== projectId) return;
+    state.conversationId = r.conversation_id;
+    state.messages.push({role: "user", content: query}, {role: "assistant", content: r.answer || "", payload: r});
+    turn.innerHTML = `<div class="bubble">${esc(query)}</div>` + replyHtml(query, r, true);
+    try { state.conversations = await api(`/api/projects/${projectId}/conversations`); } catch {}
+    if ($("#conv-select")) renderConversationBar();
   } catch (error) {
-    result.innerHTML = `<div class="error-box">${esc(error.message)}</div>`;
+    turn.querySelector(".pending").outerHTML = `<div class="error-box">${esc(error.message)}<br>`
+      + `<span class="muted">Cette question n'a pas été enregistrée : tu peux la renvoyer.</span></div>`;
+    if ($("#question") && !$("#question").value) $("#question").value = query;
   } finally {
     clearInterval(timer);
     button.disabled = false;
+    $("#question")?.focus();
   }
 }
 
 function sourceCard(s, number, cited) {
   const link = s.document_id
     ? `<a href="/api/documents/${s.document_id}/file#page=${s.page}" target="_blank">Ouvrir à la page ${s.page} ↗</a>` : "";
-  return `<article class="source" id="src-${number}">
+  return `<article class="source" data-card="${number}">
     <div class="head">
       <span class="num">[${number}]</span>
       <span class="where">${esc(s.filename)}, page ${s.page}</span>
@@ -678,7 +784,7 @@ function checkSummary(checks) {
     <ul>${items}</ul></div>`;
 }
 
-function renderAsk(r) {
+function renderAsk(r, open = true) {
   const cited = new Set(r.cited);
   const citedCards = r.cited.map((n) => sourceCard(r.sources[n - 1], n, true)).join("");
   const others = r.sources.map((s, i) => [s, i + 1]).filter(([, n]) => !cited.has(n));
@@ -689,14 +795,16 @@ function renderAsk(r) {
         <span class="fact other">autre source</span><span class="fact uncited">sans citation</span>
         <span class="fact missing">introuvable</span> · survole une valeur pour le détail</div>` : ""}
     </div>
-    ${citedCards ? `<h2 style="margin-top:20px">Sources citées</h2>${citedCards}` : ""}
+    ${citedCards ? `<details ${open ? "open" : ""}><summary>Sources citées (${r.cited.length})</summary>
+      ${citedCards}</details>` : ""}
     ${others.length ? `<details><summary>Autres passages envoyés au modèle (${others.length})</summary>
       ${others.map(([s, n]) => sourceCard(s, n, false)).join("")}</details>` : ""}`;
 }
 
-function renderSearch(r) {
+function renderSearch(r, open = true) {
   if (!r.sources.length) return `<div class="panel muted">Aucun passage trouvé.</div>`;
-  return r.sources.map((s, i) => sourceCard(s, i + 1, false)).join("");
+  return `<details ${open ? "open" : ""}><summary>${r.sources.length} passage(s) trouvé(s), sans IA</summary>
+    ${r.sources.map((s, i) => sourceCard(s, i + 1, false)).join("")}</details>`;
 }
 
 // --- Démarrage ---------------------------------------------------------------

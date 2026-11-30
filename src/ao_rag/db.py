@@ -6,6 +6,7 @@ import psycopg
 from pgvector import Vector
 from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from ao_rag.chunking import Chunk
 
@@ -93,9 +94,36 @@ CREATE UNIQUE INDEX documents_project_sha256_idx ON documents (project_id, sha25
 """
 
 
+MIGRATION_3_CONVERSATIONS = """
+CREATE TABLE conversations (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX conversations_project_idx ON conversations (project_id, updated_at DESC);
+CREATE TABLE messages (
+    id BIGSERIAL PRIMARY KEY,
+    conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    -- Pour l'assistant : la réponse complète (sources, citations, vérifications),
+    -- pour pouvoir réafficher la conversation telle qu'elle a été vue.
+    payload JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX messages_conversation_idx ON messages (conversation_id, id);
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
-    migrations = [(1, _migration_1(dimension)), (2, MIGRATION_2_PROJECTS)]
+    migrations = [
+        (1, _migration_1(dimension)),
+        (2, MIGRATION_2_PROJECTS),
+        (3, MIGRATION_3_CONVERSATIONS),
+    ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("
         "version INT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"
@@ -247,6 +275,90 @@ def delete_document(connection: psycopg.Connection, document_id: int) -> bool:
     """Supprime un document et ses morceaux (ON DELETE CASCADE)."""
     deleted = connection.execute(
         "DELETE FROM documents WHERE id = %s", (document_id,)
+    ).rowcount
+    connection.commit()
+    return deleted > 0
+
+
+# --- Conversations ---------------------------------------------------------------
+# Une conversation appartient à un projet ; elle garde les questions et les réponses
+# pour que les questions suivantes puissent s'y référer (« et pour le lot 2 ? »).
+
+CONVERSATION_TITLE_CHARS = 80
+
+
+def list_conversations(connection: psycopg.Connection, project_id: int) -> list[dict]:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            """
+            SELECT c.id, c.title, c.created_at, c.updated_at,
+                   count(m.id) FILTER (WHERE m.role = 'user') AS question_count
+            FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id
+            WHERE c.project_id = %s
+            GROUP BY c.id ORDER BY c.updated_at DESC
+            """,
+            (project_id,),
+        ).fetchall()
+
+
+def get_conversation(connection: psycopg.Connection, conversation_id: int) -> dict | None:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            "SELECT id, project_id, title, created_at, updated_at FROM conversations WHERE id = %s",
+            (conversation_id,),
+        ).fetchone()
+
+
+def list_messages(connection: psycopg.Connection, conversation_id: int) -> list[dict]:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            "SELECT id, role, content, payload, created_at FROM messages "
+            "WHERE conversation_id = %s ORDER BY id",
+            (conversation_id,),
+        ).fetchall()
+
+
+def save_exchange(
+    connection: psycopg.Connection,
+    project_id: int,
+    conversation_id: int | None,
+    question: str,
+    answer: str,
+    payload: dict,
+) -> int:
+    """Enregistre une question et sa réponse ; crée la conversation si besoin.
+
+    Appelée seulement après une réponse réussie : un échec ne laisse ni conversation
+    vide ni question sans réponse.
+    """
+    with connection.transaction():
+        if conversation_id is None:
+            title = question if len(question) <= CONVERSATION_TITLE_CHARS else (
+                question[: CONVERSATION_TITLE_CHARS - 1].rstrip() + "…"
+            )
+            conversation_id = connection.execute(
+                "INSERT INTO conversations (project_id, title) VALUES (%s, %s) RETURNING id",
+                (project_id, title),
+            ).fetchone()[0]
+        else:
+            connection.execute(
+                "UPDATE conversations SET updated_at = now() WHERE id = %s", (conversation_id,)
+            )
+        connection.execute(
+            "INSERT INTO messages (conversation_id, role, content) VALUES (%s, 'user', %s)",
+            (conversation_id, question),
+        )
+        connection.execute(
+            "INSERT INTO messages (conversation_id, role, content, payload) "
+            "VALUES (%s, 'assistant', %s, %s)",
+            (conversation_id, answer, Jsonb(payload)),
+        )
+    return conversation_id
+
+
+def delete_conversation(connection: psycopg.Connection, conversation_id: int) -> bool:
+    deleted = connection.execute(
+        "DELETE FROM conversations WHERE id = %s", (conversation_id,)
     ).rowcount
     connection.commit()
     return deleted > 0

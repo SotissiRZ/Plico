@@ -17,7 +17,8 @@ from google.genai import errors as genai_errors
 from pydantic import BaseModel, Field
 
 from ao_rag import db as store
-from ao_rag.answer import Generator, GeminiGenerator, answer_question
+from ao_rag.answer import Generator, GeminiGenerator
+from ao_rag.conversation import answer_in_conversation, history_from_messages
 from ao_rag.config import Settings, load_settings
 from ao_rag.embeddings import Embedder, GeminiEmbedder
 from ao_rag.errors import AppError, explain
@@ -84,6 +85,7 @@ class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     k: int = Field(default=8, ge=1, le=30)
     document_id: int | None = None
+    conversation_id: int | None = None  # absent : une nouvelle conversation est créée
 
 
 def create_app(
@@ -262,6 +264,21 @@ def create_app(
 
     # --- Recherche et questions, toujours dans un projet -------------------------
 
+    def conversation_messages(project: dict, conversation_id: int | None, connection) -> list[dict]:
+        """Messages d'une conversation de CE projet (404 sinon : cloisonnement)."""
+        if conversation_id is None:
+            return []
+        conversation = store.get_conversation(connection, conversation_id)
+        if conversation is None or conversation["project_id"] != project["id"]:
+            raise HTTPException(404, "Conversation introuvable")
+        return store.list_messages(connection, conversation_id)
+
+    def reply(project: dict, request: SearchRequest, payload: dict, answer_text: str, connection):
+        conversation_id = store.save_exchange(
+            connection, project["id"], request.conversation_id, request.query, answer_text, payload
+        )
+        return {"conversation_id": conversation_id, **payload}
+
     @app.post("/api/projects/{project_id}/search")
     def search(
         request: SearchRequest,
@@ -269,11 +286,14 @@ def create_app(
         connection=Depends(db),
         embedder=Depends(get_embedder),
     ):
+        # Recherche brute, sans IA : chaque question est prise telle quelle.
+        conversation_messages(project, request.conversation_id, connection)
         results = hybrid_search(
             connection, request.query, embedder.embed_query(request.query),
             request.k, request.document_id, project["id"],
         )
-        return {"sources": [asdict(r) for r in results]}
+        payload = {"mode": "search", "sources": [asdict(r) for r in results]}
+        return reply(project, request, payload, "", connection)
 
     @app.post("/api/projects/{project_id}/ask")
     def ask(
@@ -283,15 +303,38 @@ def create_app(
         embedder=Depends(get_embedder),
         generator=Depends(get_generator),
     ):
-        answer = answer_question(
-            connection, request.query, embedder, generator,
+        messages = conversation_messages(project, request.conversation_id, connection)
+        standalone, answer = answer_in_conversation(
+            connection, request.query, history_from_messages(messages), embedder, generator,
             request.k, request.document_id, project["id"],
         )
-        return {
+        payload = {
+            "mode": "ask",
+            "standalone": standalone,  # question telle que comprise (reformulée si besoin)
             "answer": answer.text,
             "cited": answer.cited,
             "checks": [asdict(c) for c in answer.checks],
             "sources": [asdict(s) for s in answer.sources],
         }
+        return reply(project, request, payload, answer.text, connection)
+
+    # --- Conversations -----------------------------------------------------------
+
+    @app.get("/api/projects/{project_id}/conversations")
+    def conversations(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
+        return store.list_conversations(connection, project["id"])
+
+    @app.get("/api/conversations/{conversation_id}")
+    def conversation(conversation_id: int, connection=Depends(db)) -> dict:
+        found = store.get_conversation(connection, conversation_id)
+        if found is None:
+            raise HTTPException(404, "Conversation introuvable")
+        return {**found, "messages": store.list_messages(connection, conversation_id)}
+
+    @app.delete("/api/conversations/{conversation_id}")
+    def remove_conversation(conversation_id: int, connection=Depends(db)) -> dict:
+        if not store.delete_conversation(connection, conversation_id):
+            raise HTTPException(404, "Conversation introuvable")
+        return {"deleted": conversation_id}
 
     return app

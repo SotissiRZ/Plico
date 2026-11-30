@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ao_rag.answer import GeminiGenerator, answer_question
 from ao_rag.config import load_settings
+from ao_rag.conversation import HISTORY_TURNS, answer_in_conversation
 from ao_rag.db import ROLES, connect, create_project, get_project, init_schema, list_projects
 from ao_rag.embeddings import GeminiEmbedder
 from ao_rag.errors import AppError, explain
@@ -18,6 +19,52 @@ def pdf_paths(inputs: list[str]) -> list[Path]:
         path = Path(item)
         paths.extend(sorted(path.glob("*.pdf")) if path.is_dir() else [path])
     return paths
+
+
+def print_answer(answer) -> None:
+    print(answer.text)
+    if answer.cited:
+        print("\nSources :")
+        for number in answer.cited:
+            source = answer.sources[number - 1]
+            section = f" | {source.section}" if source.section else ""
+            print(f"  [{number}] {source.filename}, page {source.page}{section}")
+    if answer.checks:
+        problems = [c for c in answer.checks if c.status != "ok"]
+        print(f"\nChiffres et dates : {len(answer.checks) - len(problems)}"
+              f"/{len(answer.checks)} vérifiés dans la source citée")
+        for check in problems:
+            where = f" (trouvé dans {check.found_in})" if check.found_in else ""
+            print(f"  ⚠ « {check.text} » : {STATUS_LABELS[check.status]}{where}")
+
+
+def chat_loop(connection, embedder, generator, project_id: int, k: int) -> None:
+    """Conversation dans le terminal ; l'historique reste en mémoire (non enregistré)."""
+    print("Conversation sur le projet. Ligne vide ou Ctrl+C pour quitter.")
+    history: list[tuple[str, str]] = []
+    while True:
+        try:
+            question = input("\nToi : ").strip()
+        except EOFError:
+            return
+        if not question:
+            return
+        try:
+            standalone, answer = answer_in_conversation(
+                connection, question, history[-HISTORY_TURNS:], embedder, generator,
+                k, None, project_id,
+            )
+        except Exception as error:  # une erreur connue n'interrompt pas la conversation
+            app_error = explain(error)
+            if app_error is None:
+                raise
+            print(f"Erreur : {app_error}")
+            continue
+        if standalone != question:
+            print(f"(compris comme : {standalone})")
+        print()
+        print_answer(answer)
+        history.append((question, answer.text))
 
 
 def main() -> None:
@@ -55,6 +102,9 @@ def run() -> None:
     ask.add_argument("-k", type=int, default=8)
     ask.add_argument("--document-id", type=int)
     ask.add_argument("--project", type=int)
+    chat = commands.add_parser("chat", help="Conversation : enchaîne les questions sur un projet")
+    chat.add_argument("--project", type=int, required=True)
+    chat.add_argument("-k", type=int, default=8)
     serve = commands.add_parser("serve", help="Lance l'interface web")
     serve.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
@@ -117,24 +167,15 @@ def run() -> None:
             generator = GeminiGenerator(
                 settings.gemini_api_key, settings.generation_model, settings.fallback_model
             )
-            answer = answer_question(
+            print_answer(answer_question(
                 connection, args.question, embedder, generator,
                 args.k, args.document_id, args.project,
+            ))
+        elif args.command == "chat":
+            generator = GeminiGenerator(
+                settings.gemini_api_key, settings.generation_model, settings.fallback_model
             )
-            print(answer.text)
-            if answer.cited:
-                print("\nSources :")
-                for number in answer.cited:
-                    source = answer.sources[number - 1]
-                    section = f" | {source.section}" if source.section else ""
-                    print(f"  [{number}] {source.filename}, page {source.page}{section}")
-            if answer.checks:
-                problems = [c for c in answer.checks if c.status != "ok"]
-                print(f"\nChiffres et dates : {len(answer.checks) - len(problems)}"
-                      f"/{len(answer.checks)} vérifiés dans la source citée")
-                for check in problems:
-                    where = f" (trouvé dans {check.found_in})" if check.found_in else ""
-                    print(f"  ⚠ « {check.text} » : {STATUS_LABELS[check.status]}{where}")
+            chat_loop(connection, embedder, generator, args.project, args.k)
         else:
             results = hybrid_search(
                 connection, args.query, embedder.embed_query(args.query),
