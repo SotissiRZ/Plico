@@ -73,7 +73,7 @@ Ces tests n'appellent pas Gemini : ils utilisent de faux modèles locaux. Ils su
 Toutes les erreurs passent par `ao_rag/errors.py`, qui les traduit en un message clair, le même dans l'interface et en ligne de commande :
 
 | Situation | Code HTTP | Ce que voit l'utilisateur |
-|---|---|---|
+| --- | --- | --- |
 | Fichier vide, corrompu, protégé par mot de passe, > 50 Mo | 422 / 413 | La cause et quoi faire |
 | PDF scanné sans Tesseract | 200 ou 422 | Les pages lisibles sont indexées, les pages scannées signalées |
 | Saisie invalide | 422 | Message en français par champ |
