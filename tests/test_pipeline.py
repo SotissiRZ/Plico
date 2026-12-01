@@ -160,7 +160,7 @@ def test_migration_moves_old_documents_into_a_project():
         )
         connection.commit()
 
-        assert init_schema(connection, DIM) == [1, 2, 3, 4]
+        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5]
         projects = list_projects(connection)
         assert [p["name"] for p in projects] == ["Documents importés"]
         assert projects[0]["document_count"] == 1
@@ -670,6 +670,7 @@ class FicheGenerator:
             return [int(n) for n, text in blocks if word in text]
 
         return _json.dumps({
+            "secteur": {"valeur": "public", "sources": cite("Objet")},
             "objet": {"valeur": "maintenance du parc informatique", "sources": cite("Objet")},
             "reference": {"valeur": "AO 12/2026", "sources": []},
             "caution_provisoire": {"valeur": self.caution, "sources": cite("Caution")},
@@ -704,6 +705,7 @@ def test_fiche_is_extracted_validated_and_verified(sample_pdf):
         assert fields["reference"]["status"] == "uncited"
         assert fields["objet"]["status"] == "cited"  # cité, mais rien de chiffré à vérifier
         assert fields["estimation"] is None and fields["lots"] == []
+        assert fields["secteur"]["valeur"] == "public" and fields["contact"] is None
         assert fields["pieces_exigees"][0]["status"] == "ok"
         assert len(fiche["sources"]) == 3
 
@@ -726,7 +728,8 @@ def test_web_fiche_is_stored_and_marked_stale_when_documents_change(sample_pdf, 
     created = client.post(f"/api/projects/{pid}/fiche")
     assert created.status_code == 200, created.text
     body = created.json()
-    assert body["labels"]["date_limite"] == "Date limite de dépôt"
+    assert body["labels"]["public"]["date_limite"] == "Date limite de dépôt"
+    assert body["labels"]["prive"]["date_limite"] == "Date limite de remise"
     assert body["fiche"]["fields"]["date_limite"]["iso"] == "2026-12-15T10:00"
     assert body["fiche"]["stale"] is False
 
@@ -737,3 +740,28 @@ def test_web_fiche_is_stored_and_marked_stale_when_documents_change(sample_pdf, 
     with other.open("rb") as f:
         client.post(f"/api/projects/{pid}/documents", files={"file": ("avenant.pdf", f, "application/pdf")})
     assert client.get(f"/api/projects/{pid}/fiche").json()["fiche"]["stale"] is True
+
+
+@needs_db
+def test_web_market_type_public_private_or_unknown(tmp_path):
+    client, _ = web_client(tmp_path)
+    meta = client.get("/api/meta").json()
+    assert meta["market_types"] == {"public": "Marché public", "prive": "Marché privé"}
+    project = client.post("/api/projects", json={"name": "Devis", "market_type": "prive"}).json()
+    assert project["market_type"] == "prive"
+    pid = project["id"]
+    assert client.patch(f"/api/projects/{pid}", json={"market_type": "autre"}).status_code == 422
+    # null = « à déterminer » : la fiche le remplira d'après les documents.
+    assert client.patch(f"/api/projects/{pid}", json={"market_type": None}).json()["market_type"] is None
+    assert client.post("/api/projects", json={"name": "Sans type"}).json()["market_type"] is None
+
+
+def test_fiche_labels_follow_market_type():
+    from plico.fiche import LABELS, fiche_as_text
+
+    assert (LABELS["public"]["maitre_ouvrage"], LABELS["prive"]["maitre_ouvrage"]) == ("Maître d'ouvrage", "Client")
+    fiche = {"fields": {"secteur": {"valeur": "prive", "sources": [1], "status": "cited"},
+                        "maitre_ouvrage": {"valeur": "Atlas SARL", "sources": [1], "status": "cited"}}}
+    text = fiche_as_text(fiche)  # type déduit de la fiche ; champs absents = « — »
+    assert "Client : Atlas SARL [1]" in text and "Budget : —" in text
+    assert "Maître d'ouvrage : Atlas SARL" in fiche_as_text(fiche, "public")

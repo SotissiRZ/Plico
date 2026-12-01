@@ -90,6 +90,7 @@ def run() -> None:
     new_project = commands.add_parser("project-create", help="Crée un projet")
     new_project.add_argument("name")
     new_project.add_argument("--role", choices=list(ROLES), default="soumissionnaire")
+    new_project.add_argument("--market", choices=["public", "prive"], help="Type de marché")
     new_project.add_argument("--reference")
     new_project.add_argument("--organization", help="Maître d'ouvrage")
     ingest = commands.add_parser("ingest", help="Indexe des PDF ou un dossier dans un projet")
@@ -141,7 +142,7 @@ def run() -> None:
             return
         if args.command == "project-create":
             project = create_project(
-                connection, name=args.name, role=args.role,
+                connection, name=args.name, role=args.role, market_type=args.market,
                 reference=args.reference, organization=args.organization,
             )
             print(f"Projet {project['id']} créé : {project['name']}")
@@ -191,7 +192,7 @@ def run() -> None:
             )
             built = build_fiche(connection, args.project, embedder, generator)
             save_fiche(connection, args.project, built)
-            print(fiche_as_text(built))
+            print(fiche_as_text(built, get_project(connection, args.project)["market_type"]))
             print("\n✓ vérifié dans la source · ⚠ à vérifier · ? sans source")
         else:
             results = hybrid_search(

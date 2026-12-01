@@ -19,7 +19,11 @@ STATUSES = {
     "soumissionnaire": ["en_preparation", "soumis", "gagne", "perdu", "abandonne"],
     "acheteur": ["en_redaction", "publie", "analyse_des_offres", "attribue", "annule"],
 }
-PROJECT_FIELDS = ("name", "role", "status", "reference", "organization", "deadline", "notes")
+# Type de marché : null = à déterminer (la fiche de synthèse le détecte dans les documents).
+MARKET_TYPES = {"public": "Marché public", "prive": "Marché privé"}
+PROJECT_FIELDS = (
+    "name", "role", "status", "market_type", "reference", "organization", "deadline", "notes",
+)
 CONNECT_TIMEOUT_SECONDS = 5
 
 
@@ -130,6 +134,11 @@ CREATE TABLE fiches (
 """
 
 
+MIGRATION_5_MARKET_TYPE = """
+ALTER TABLE projects ADD COLUMN market_type TEXT CHECK (market_type IN ('public', 'prive'));
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -137,6 +146,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (2, MIGRATION_2_PROJECTS),
         (3, MIGRATION_3_CONVERSATIONS),
         (4, MIGRATION_4_FICHES),
+        (5, MIGRATION_5_MARKET_TYPE),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("

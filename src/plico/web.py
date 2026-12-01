@@ -32,11 +32,13 @@ STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_PDF_DIR = Path("data/pdfs")
 MAX_UPLOAD_MB = 50
 Role = Literal["soumissionnaire", "acheteur"]
+MarketType = Literal["public", "prive"]
 
 # Libellés des champs et traduction des erreurs de validation de Pydantic (en anglais).
 FIELD_LABELS = {
     "name": "Nom", "role": "Rôle", "status": "Statut", "reference": "Référence",
     "organization": "Maître d'ouvrage", "deadline": "Date limite", "notes": "Notes",
+    "market_type": "Type de marché",
     "query": "Question", "k": "Nombre de passages", "document_id": "Document", "file": "Fichier",
 }
 
@@ -66,6 +68,7 @@ class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     role: Role = "soumissionnaire"
     status: str | None = None
+    market_type: MarketType | None = None
     reference: str | None = Field(default=None, max_length=200)
     organization: str | None = Field(default=None, max_length=300)
     deadline: datetime | None = None
@@ -76,6 +79,7 @@ class ProjectUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     role: Role | None = None
     status: str | None = None
+    market_type: MarketType | None = None
     reference: str | None = Field(default=None, max_length=200)
     organization: str | None = Field(default=None, max_length=300)
     deadline: datetime | None = None
@@ -176,7 +180,8 @@ def create_app(
 
     @app.get("/api/meta")
     def meta() -> dict:
-        return {"roles": store.ROLES, "statuses": store.STATUSES, "max_upload_mb": MAX_UPLOAD_MB}
+        return {"roles": store.ROLES, "statuses": store.STATUSES, "market_types": store.MARKET_TYPES,
+                "max_upload_mb": MAX_UPLOAD_MB}
 
     # --- Projets -----------------------------------------------------------------
 

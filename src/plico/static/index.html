@@ -258,7 +258,7 @@
   .kcard { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px;
            min-width: 0; }
   .kcard.big { border-color: #c9d6f7; background: #f7f9ff; }
-  .kcard.empty .kv { color: var(--muted); font-weight: 400; font-size: 14px; }
+  .kcard.missing .kv { color: var(--muted); font-weight: 400; font-size: 14px; }
   .klabel { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; font-weight: 600; }
   .kv { font-weight: 600; margin-top: 2px; overflow-wrap: anywhere; }
   .kmeta { margin-top: 4px; font-size: 12px; display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
@@ -308,13 +308,19 @@
     <div class="field"><span>Votre rôle</span>
       <div class="role-choice" id="role-choice"></div>
     </div>
+    <label class="field"><span>Type de marché</span>
+      <select name="market_type">
+        <option value="">À déterminer : la fiche le détectera dans les documents</option>
+        <option value="public">Marché public (administration, collectivité, établissement public)</option>
+        <option value="prive">Marché privé (entreprise, particulier)</option>
+      </select></label>
     <div class="two">
       <label class="field"><span>Référence</span><input name="reference" maxlength="200" placeholder="AO n° 12/2026"></label>
-      <label class="field"><span>Maître d'ouvrage / organisme</span><input name="organization" maxlength="300"></label>
+      <label class="field"><span>Maître d'ouvrage / client</span><input name="organization" maxlength="300"></label>
     </div>
     <div class="two">
       <label class="field"><span>Date limite de dépôt</span><input name="deadline" type="datetime-local">
-        <small>Elle sera bientôt extraite automatiquement des documents.</small></label>
+        <small>Remplie par la fiche de synthèse si elle est vide.</small></label>
       <label class="field" id="status-field"><span>Statut</span><select name="status"></select></label>
     </div>
     <label class="field"><span>Notes</span><textarea name="notes" maxlength="5000" rows="3"></textarea></label>
@@ -359,6 +365,20 @@ const EXAMPLES = {
     "Quel est le montant de la caution provisoire ?",
   ],
 };
+// Marché privé : pas de caution ni d'ouverture des plis, mais paiement, garanties, livraison.
+const EXAMPLES_PRIVE = {
+  soumissionnaire: [
+    "Quelle est la date limite de remise de l'offre ?", "Quelles sont les conditions de paiement ?",
+    "Quelle garantie est exigée ?", "Quels éléments dois-je joindre à mon offre ?",
+    "Y a-t-il des pénalités de retard ?",
+  ],
+  acheteur: [
+    "Quels critères de choix sont prévus ?", "Quelle durée de validité est demandée pour les offres ?",
+    "Les conditions de paiement sont-elles précisées ?", "Les dates sont-elles cohérentes entre les documents ?",
+    "Quelles garanties sont demandées ?",
+  ],
+};
+const examplesFor = (project) => (project.market_type === "prive" ? EXAMPLES_PRIVE : EXAMPLES)[project.role];
 
 const state = {meta: null, projects: [], project: null, documents: [], tab: "questions", mode: "ask",
                docFilter: null, uploading: 0,
@@ -441,6 +461,7 @@ function renderProjectList() {
           <span class="count" title="Documents">${p.document_count} doc.</span></span>
         <span class="meta">
           <span class="badge role-${p.role}">${ROLE_SHORT[p.role]}</span>
+          ${p.market_type ? `<span class="badge">${p.market_type === "prive" ? "Privé" : "Public"}</span>` : ""}
           <span>${esc(STATUS_LABELS[p.status] || p.status)}</span>
           ${deadlineBadge(p.deadline)}
         </span>
@@ -491,8 +512,9 @@ function renderProject() {
   const statuses = state.meta.statuses[p.role];
   const facts = [
     `<span class="badge role-${p.role} role-fact">${esc(state.meta.roles[p.role])}</span>`,
+    p.market_type && `<span>${esc(state.meta.market_types[p.market_type])}</span>`,
     p.reference && `<span>Réf. ${esc(p.reference)}</span>`,
-    p.organization && `<span>Maître d'ouvrage : ${esc(p.organization)}</span>`,
+    p.organization && `<span>${p.market_type === "prive" ? "Client" : "Maître d'ouvrage"} : ${esc(p.organization)}</span>`,
     p.deadline && `<span class="due-fact">Date limite : <b>${esc(formatDate(p.deadline))}</b> ${deadlineBadge(p.deadline)}</span>`,
     p.notes && `<span class="note" title="${esc(p.notes)}">${esc(p.notes)}</span>`,
   ].filter(Boolean).join("");
@@ -561,6 +583,7 @@ function openProjectDialog(project = null) {
   if (project) {
     for (const key of ["name", "reference", "organization", "notes"]) form.elements[key].value = project[key] || "";
     form.elements.deadline.value = toLocalInput(project.deadline);
+    form.elements.market_type.value = project.market_type || "";
   }
   dialog.showModal();
   form.elements.name.focus();
@@ -580,6 +603,7 @@ form.addEventListener("submit", async (e) => {
   const body = {
     name: data.name.trim(), role: data.role,
     reference: data.reference.trim() || null, organization: data.organization.trim() || null,
+    market_type: data.market_type || null,
     notes: data.notes.trim() || null,
     deadline: data.deadline ? new Date(data.deadline).toISOString() : null,
   };
@@ -790,6 +814,11 @@ async function showFicheProgress(projectId) {
 function ficheSuggestions(project, fiche) {
   const f = fiche.fields, out = [];
   const usable = (v) => v && v.status !== "warn" && v.status !== "uncited";
+  const sector = f.secteur;
+  if (usable(sector) && project.market_type !== sector.valeur) {
+    out.push({field: "market_type", label: "type de marché", value: state.meta.market_types[sector.valeur],
+              patch: sector.valeur, empty: !project.market_type});
+  }
   const due = f.date_limite;
   if (usable(due) && due.iso) {
     const current = project.deadline ? toLocalInput(project.deadline) : null;
@@ -798,8 +827,9 @@ function ficheSuggestions(project, fiche) {
                 patch: new Date(due.iso).toISOString(), empty: !current});
     }
   }
+  const buyer = (project.market_type || sector?.valeur) === "prive" ? "client" : "maître d'ouvrage";
   for (const [field, key, label] of [["reference", "reference", "référence"],
-                                     ["organization", "maitre_ouvrage", "maître d'ouvrage"]]) {
+                                     ["organization", "maitre_ouvrage", buyer]]) {
     const v = f[key];
     if (usable(v) && (project[field] || "").trim() !== v.valeur.trim()) {
       out.push({field, label, value: v.valeur, patch: v.valeur, empty: !project[field]});
@@ -831,20 +861,34 @@ function statusMark(v) {
   return "";
 }
 
-function keyCard(key, big = false) {
-  const f = state.fiche.fields, v = f[key];
+// Cartes affichées en premier selon le type de marché ; les autres champs n'apparaissent
+// que s'ils ont été trouvés (pas de « Caution provisoire : non trouvé » pour un devis privé).
+const KEY_FIELDS = {
+  public: ["date_limite", "caution_provisoire", "estimation", "delai_execution",
+           "ouverture_plis", "visite_lieux", "procedure", "mode_depot"],
+  prive: ["date_limite", "estimation", "delai_execution", "validite_offre",
+          "conditions_paiement", "garanties", "mode_depot", "lieu_execution"],
+};
+const OTHER_FIELDS = ["date_limite", "ouverture_plis", "procedure", "mode_depot", "estimation", "caution_provisoire",
+                      "delai_execution", "lieu_execution", "validite_offre", "conditions_paiement", "garanties",
+                      "visite_lieux"];
+
+const ficheType = (fiche) => state.project.market_type || fiche.fields.secteur?.valeur || "public";
+
+function keyCard(key, L, big = false) {
+  const f = state.fiche.fields, v = f[key] ?? null, lots = f.lots || [];
   let body;
   if (v) {
     const due = key === "date_limite" && v.iso ? deadlineBadge(new Date(v.iso).toISOString()) : "";
     body = `<div class="kv">${esc(v.valeur)}</div><div class="kmeta">${due}${cites(v.sources)}${statusMark(v)}</div>`;
-  } else if (["estimation", "caution_provisoire"].includes(key) && f.lots.some((lot) => lot[key])) {
-    body = `<div class="kv">Par lot <span class="muted" style="font-weight:400">(voir les lots)</span></div>`;
+  } else if (["estimation", "caution_provisoire"].includes(key) && lots.some((lot) => lot[key])) {
+    body = `<div class="kv">Par lot <span class="muted" style="font-weight:400">(voir ci-dessous)</span></div>`;
   } else {
     body = `<div class="kv">Non trouvé dans les documents</div>`;
   }
-  const empty = !v && body.includes("Non trouvé");
-  return `<div class="kcard ${big ? "big" : ""} ${empty ? "empty" : ""}">
-    <div class="klabel">${esc(state.labels[key])}</div>${body}</div>`;
+  const missing = !v && body.includes("Non trouvé");
+  return `<div class="kcard ${big ? "big" : ""} ${missing ? "missing" : ""}">
+    <div class="klabel">${esc(L[key])}</div>${body}</div>`;
 }
 
 function itemList(items) {
@@ -852,41 +896,47 @@ function itemList(items) {
 }
 
 function drawFiche() {
-  const fiche = state.fiche, f = fiche.fields, L = state.labels;
+  const fiche = state.fiche, f = fiche.fields, type = ficheType(fiche), L = state.labels[type];
   const applied = state.ficheApplied || [];
   state.ficheApplied = null;
   const proposals = ficheSuggestions(state.project, fiche).filter((s) => !s.empty);
-  const ident = ["objet", "maitre_ouvrage", "reference"].map((key) => `<div class="ident-row">
+  const keys = KEY_FIELDS[type];
+  const extras = OTHER_FIELDS.filter((key) => !keys.includes(key) && f[key]);
+  const identKeys = ["objet", "maitre_ouvrage", "reference", ...(f.contact ? ["contact"] : [])];
+  const ident = identKeys.map((key) => `<div class="ident-row">
       <div class="l">${esc(L[key])}</div>
       <div>${f[key] ? `${esc(f[key].valeur)} ${cites(f[key].sources)}${statusMark(f[key])}`
                     : `<span class="muted">Non trouvé dans les documents</span>`}</div></div>`).join("");
-  const lots = f.lots.length ? `<section class="fiche-section"><h3>${esc(L.lots)} (${f.lots.length})</h3>
-    <table class="doc-table" style="margin-top:0"><thead><tr><th>Lot</th><th>Intitulé</th>
-      <th>Estimation</th><th>Caution provisoire</th><th></th></tr></thead>
-    <tbody>${f.lots.map((lot) => `<tr><td>${esc(lot.numero)}</td><td class="name">${esc(lot.intitule)}</td>
+  const lots = f.lots || [];
+  const hasQuantity = lots.some((lot) => lot.quantite);
+  const lotTable = lots.length ? `<section class="fiche-section"><h3>${esc(L.lots)} (${lots.length})</h3>
+    <table class="doc-table" style="margin-top:0"><thead><tr><th>N°</th><th>Intitulé</th>
+      ${hasQuantity ? "<th>Quantité</th>" : ""}<th>Estimation</th><th>${esc(L.caution_provisoire)}</th><th></th></tr></thead>
+    <tbody>${lots.map((lot) => `<tr><td>${esc(lot.numero)}</td><td class="name">${esc(lot.intitule)}</td>
+      ${hasQuantity ? `<td>${esc(lot.quantite || "—")}</td>` : ""}
       <td>${esc(lot.estimation || "—")}</td><td>${esc(lot.caution_provisoire || "—")}</td>
       <td style="white-space:nowrap">${cites(lot.sources)}${statusMark(lot)}</td></tr>`).join("")}</tbody></table></section>` : "";
   const list = (key) => `<section class="panel fiche-section"><h3>${esc(L[key])}</h3>
-    ${f[key].length ? itemList(f[key]) : `<p class="muted" style="margin:0">Non trouvé dans les documents.</p>`}</section>`;
+    ${(f[key] || []).length ? itemList(f[key]) : `<p class="muted" style="margin:0">Non trouvé dans les documents.</p>`}</section>`;
+  const attention = f.points_attention || [];
   const documentCount = fiche.document_ids.length;
   $("#fiche").innerHTML = `
     ${fiche.stale ? `<div class="notice warn">Des documents ont été ajoutés ou retirés depuis cette fiche.
       <button data-act="regen">Mettre à jour la fiche</button></div>` : ""}
     ${applied.length ? `<div class="notice ok">✓ Ajouté au projet depuis la fiche : ${esc(applied.join(", "))}.</div>` : ""}
-    ${proposals.map((s) => `<div class="notice">La fiche indique une autre ${esc(s.label)} : <b>${esc(s.value)}</b>
+    ${proposals.map((s) => `<div class="notice">La fiche indique une autre valeur pour : ${esc(s.label)} : <b>${esc(s.value)}</b>
       <button data-apply="${s.field}">Appliquer au projet</button></div>`).join("")}
     <section class="fiche-key">
-      ${keyCard("date_limite", true)}${keyCard("caution_provisoire")}${keyCard("estimation")}${keyCard("delai_execution")}
-      ${keyCard("ouverture_plis")}${keyCard("visite_lieux")}${keyCard("procedure")}${keyCard("mode_depot")}
+      ${keys.map((key, i) => keyCard(key, L, i === 0)).join("")}${extras.map((key) => keyCard(key, L)).join("")}
     </section>
     <section class="panel fiche-section">${ident}</section>
-    ${lots}
+    ${lotTable}
     <div class="two-cols">${list("pieces_exigees")}${list("criteres")}</div>
-    ${f.points_attention.length ? `<section class="panel attention fiche-section"><h3>⚠ ${esc(L.points_attention)}</h3>
-      ${itemList(f.points_attention)}</section>` : ""}
+    ${attention.length ? `<section class="panel attention fiche-section"><h3>⚠ ${esc(L.points_attention)}</h3>
+      ${itemList(attention)}</section>` : ""}
     <details class="sources fiche-foot">
-      <summary><span class="label">Générée le ${esc(formatDate(fiche.generated_at))} à partir de
-        ${documentCount} document${documentCount > 1 ? "s" : ""} · ${fiche.sources.length} passages lus</span></summary>
+      <summary><span class="label">${esc(state.meta.market_types[type])} · générée le ${esc(formatDate(fiche.generated_at))}
+        à partir de ${documentCount} document${documentCount > 1 ? "s" : ""} · ${fiche.sources.length} passages lus</span></summary>
       ${fiche.sources.map((s, i) => sourceCard(s, i + 1, false)).join("")}
     </details>`;
 }
@@ -1033,7 +1083,7 @@ function renderThread() {
     thread.innerHTML = `<div class="panel">
       <p style="margin-top:0">Pose une question sur le dossier. L'assistant garde le fil de la conversation :
       tu peux enchaîner avec « et pour le lot 2 ? » ou « détaille le deuxième point ».</p>
-      <div class="examples">${EXAMPLES[state.project.role].map((q) =>
+      <div class="examples">${examplesFor(state.project).map((q) =>
         `<button type="button">${esc(q)}</button>`).join("")}</div></div>`;
     thread.querySelectorAll(".examples button").forEach((b) => b.addEventListener("click", () => send(b.textContent)));
     return;
