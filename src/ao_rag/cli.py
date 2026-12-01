@@ -107,6 +107,8 @@ def run() -> None:
     chat.add_argument("-k", type=int, default=8)
     serve = commands.add_parser("serve", help="Lance l'interface web")
     serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--host", default="127.0.0.1",
+                       help="0.0.0.0 pour l'ouvrir aux appareils du réseau local (sans mot de passe !)")
     args = parser.parse_args()
 
     if args.command == "serve":
@@ -116,7 +118,9 @@ def run() -> None:
 
         logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
         print(f"Interface : http://127.0.0.1:{args.port}")
-        uvicorn.run(create_app(), host="127.0.0.1", port=args.port)
+        if args.host != "127.0.0.1":
+            print("Attention : accessible depuis le réseau local, sans authentification.")
+        uvicorn.run(create_app(), host=args.host, port=args.port)
         return
 
     settings = load_settings()

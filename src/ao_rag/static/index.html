@@ -193,13 +193,58 @@
   .options select { width: auto; padding: 3px 6px; font-size: 13px; }
   .options .seg button { padding: 3px 10px; font-size: 13px; }
   .options .hint { margin-left: auto; font-size: 12px; }
-  /* Petit écran : une seule colonne, la page défile normalement, la saisie reste collée en bas. */
-  @media (max-width: 860px) {
-    .app { display: block; height: auto; overflow: visible; }
-    .sidebar { height: auto; border-right: none; border-bottom: 1px solid var(--line); }
-    main, .tab-body, .tab-body.chat, .thread-scroll { height: auto; overflow: visible; }
-    .composer { position: sticky; bottom: 0; }
+  /* Éléments propres au mobile, masqués sur grand écran. */
+  .menu-btn, .narrow-only, .mobile-top { display: none; }
+  .menu-btn { border: none; background: none; font-size: 22px; line-height: 1; padding: 4px 8px 4px 0; }
+  .backdrop { display: none; }
+
+  /* --- Mobile : les projets dans un menu coulissant, la conversation en plein écran --- */
+  @media (max-width: 760px) {
+    input, select, textarea { font-size: 16px; }  /* en dessous, iOS zoome au toucher */
+    .app { display: block; height: 100dvh; }
+    .sidebar { position: fixed; inset: 0 auto 0 0; width: min(300px, 85vw); height: 100dvh; z-index: 50;
+               transform: translateX(-100%); transition: transform .2s ease; box-shadow: 0 0 40px rgba(0,0,0,.2); }
+    body.drawer-open .sidebar { transform: none; }
+    body.drawer-open .backdrop { display: block; position: fixed; inset: 0; z-index: 40;
+                                 background: rgba(20, 30, 60, .35); }
+    main { height: 100dvh; }
+    .menu-btn { display: inline-flex; }
+    .narrow-only { display: inline; }
+    .wide-only, .opt-col { display: none; }
+    .mobile-top { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+    .page { padding: 14px; }
+
+    .project-top { padding: 8px 14px 0; }
+    .title-row h1 { font-size: 17px; }
+    .title-row #status { display: none; }  /* le statut se change dans « Modifier » */
+    .facts { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; scrollbar-width: none; font-size: 12px; }
+    .facts .note, .facts .role-fact { display: none; }
+    .facts .due-fact { order: -1; }
+    .tabs { flex-wrap: nowrap; margin-top: 4px; }
+    .tabs a { padding: 8px 10px; font-size: 14px; white-space: nowrap; }
+    .tab-tools { gap: 4px; }
+    .tab-tools select { max-width: 38vw; font-size: 13px; }
+    .tab-body { padding: 14px; }
+
+    .thread-scroll { padding: 14px; }
+    .thread { gap: 18px; }
+    .bubble { max-width: 88%; }
+    .panel { padding: 12px; }
+    .answer { font-size: 15px; }
+    .composer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
+    .input-row textarea { min-height: 42px; }
+    .input-row button { height: 42px; padding: 0 14px; }
+    .options { display: none; }
+    .composer.show-options .options { display: flex; }
     .options .hint { display: none; }
+    details.sources > summary { flex-wrap: wrap; }
+    details.sources .verified { margin-left: 0; }
+    .doc-table th, .doc-table td { padding: 8px; }
+    #drop { padding: 20px; }
+    /* Fenêtre : formulaire qui défile, boutons toujours visibles en bas. */
+    dialog form { padding: 18px 18px 0; }
+    .dialog-actions { position: sticky; bottom: 0; background: var(--panel); padding: 12px 0 16px;
+                      margin-top: 0; border-top: 1px solid var(--line); }
   }
   .uploads li { transition: opacity .4s; }
   .uploads li.gone { opacity: 0; }
@@ -208,6 +253,7 @@
 </head>
 <body>
 <div class="toasts" id="toasts" role="alert" aria-live="assertive"></div>
+<div class="backdrop" id="backdrop"></div>
 <div class="app">
   <aside class="sidebar">
     <div class="brand">Assistant appels d'offres<small>Analyse de dossiers, réponses sourcées</small></div>
@@ -238,7 +284,7 @@
     </div>
     <label class="field"><span>Notes</span><textarea name="notes" maxlength="5000" rows="3"></textarea></label>
     <div class="dialog-actions">
-      <button type="button" class="danger" id="dialog-delete">Supprimer le projet</button>
+      <button type="button" class="danger" id="dialog-delete">Supprimer<span class="wide-only"> le projet</span></button>
       <button type="button" id="dialog-cancel">Annuler</button>
       <button type="submit" class="primary" id="dialog-submit">Créer le projet</button>
     </div>
@@ -249,6 +295,15 @@
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
   (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+
+// Menu des projets sur mobile : bouton ☰, fermé par le fond sombre ou en changeant de page.
+const menuButton = () => `<button class="menu-btn" type="button" aria-label="Projets" title="Projets">☰</button>`;
+const mobileTop = () => `<div class="mobile-top">${menuButton()}<b>Assistant appels d'offres</b></div>`;
+document.addEventListener("click", (e) => {
+  if (e.target.closest(".menu-btn")) document.body.classList.toggle("drawer-open");
+  else if (e.target.id === "backdrop" || e.target.closest(".project-item")) document.body.classList.remove("drawer-open");
+});
+window.addEventListener("hashchange", () => document.body.classList.remove("drawer-open"));
 
 const ROLE_SHORT = {soumissionnaire: "Soumission", acheteur: "Achat"};
 const ROLE_TITLES = {soumissionnaire: "Je réponds", acheteur: "J'achète"};
@@ -365,12 +420,12 @@ async function render() {
     if (state.project?.id !== id) {
       state.docFilter = null;
       state.conversationId = undefined; state.conversations = []; state.messages = [];
-      $("#main").innerHTML = `<p class="page muted"><span class="spinner"></span>Chargement du projet…</p>`;
+      $("#main").innerHTML = `<div class="page">${mobileTop()}<p class="muted"><span class="spinner"></span>Chargement du projet…</p></div>`;
     }
     [state.project, state.documents] = await Promise.all([
       api(`/api/projects/${id}`), api(`/api/projects/${id}/documents`)]);
   } catch (error) {
-    $("#main").innerHTML = `<div class="page"><div class="error-box">${esc(error.message)}</div></div>`;
+    $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="error-box">${esc(error.message)}</div></div>`;
     return;
   }
   // Sans document, on ouvre directement l'onglet Documents : c'est la seule chose à faire.
@@ -381,7 +436,7 @@ async function render() {
 function renderHome() {
   state.project = null;
   const hasProjects = state.projects.length > 0;
-  $("#main").innerHTML = `<div class="page"><div class="empty">
+  $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="empty">
     <h1>${hasProjects ? "Choisis un projet" : "Bienvenue"}</h1>
     <p>Un <b>projet</b> regroupe tous les documents d'un appel d'offres (RC, CPS, BPU, avenants…).
        Les questions ne portent que sur les documents du projet ouvert.</p>
@@ -397,16 +452,17 @@ function renderProject() {
   const p = state.project;
   const statuses = state.meta.statuses[p.role];
   const facts = [
-    `<span class="badge role-${p.role}">${esc(state.meta.roles[p.role])}</span>`,
+    `<span class="badge role-${p.role} role-fact">${esc(state.meta.roles[p.role])}</span>`,
     p.reference && `<span>Réf. ${esc(p.reference)}</span>`,
     p.organization && `<span>Maître d'ouvrage : ${esc(p.organization)}</span>`,
-    p.deadline && `<span>Date limite : <b>${esc(formatDate(p.deadline))}</b> ${deadlineBadge(p.deadline)}</span>`,
+    p.deadline && `<span class="due-fact">Date limite : <b>${esc(formatDate(p.deadline))}</b> ${deadlineBadge(p.deadline)}</span>`,
     p.notes && `<span class="note" title="${esc(p.notes)}">${esc(p.notes)}</span>`,
   ].filter(Boolean).join("");
   // En-tête fixe ; seule la section #tab défile en dessous.
   $("#main").innerHTML = `
     <header class="project-top">
       <div class="title-row">
+        ${menuButton()}
         <h1 title="${esc(p.name)}">${esc(p.name)}</h1>
         <select id="status" class="compact" aria-label="Statut">${statuses.map((s) =>
           `<option value="${s}" ${s === p.status ? "selected" : ""}>${esc(STATUS_LABELS[s] || s)}</option>`).join("")}</select>
@@ -512,10 +568,10 @@ function renderDocuments() {
     <input id="file" type="file" accept="application/pdf,.pdf" multiple hidden>
     <ul class="uploads" id="uploads"></ul>
     ${docs.length ? `<table class="doc-table">
-      <thead><tr><th>Document</th><th>Pages</th><th>Morceaux</th><th>Ajouté le</th><th></th></tr></thead>
+      <thead><tr><th>Document</th><th>Pages</th><th class="opt-col">Morceaux</th><th class="opt-col">Ajouté le</th><th></th></tr></thead>
       <tbody>${docs.map((d) => `<tr>
-        <td class="name">${esc(d.filename)}</td><td>${d.pages}</td><td>${d.chunks}</td>
-        <td class="muted">${esc(new Date(d.created_at).toLocaleDateString("fr-FR"))}</td>
+        <td class="name">${esc(d.filename)}</td><td>${d.pages}</td><td class="opt-col">${d.chunks}</td>
+        <td class="muted opt-col">${esc(new Date(d.created_at).toLocaleDateString("fr-FR"))}</td>
         <td style="white-space:nowrap;text-align:right">
           <a href="/api/documents/${d.id}/file" target="_blank">Ouvrir</a>
           <button class="danger" style="margin-left:8px;padding:3px 8px" data-delete="${d.id}">Supprimer</button></td>
@@ -600,8 +656,8 @@ function renderQuestions() {
   // Choix de la conversation : sur la ligne des onglets, pour ne pas ajouter de rangée.
   $("#tab-tools").innerHTML = `
     <select id="conv-select" aria-label="Conversation"></select>
-    <button id="conv-new" type="button">+ Nouvelle</button>
-    <button id="conv-delete" type="button" class="danger" title="Supprimer cette conversation">Supprimer</button>`;
+    <button id="conv-new" type="button" title="Nouvelle conversation">+<span class="wide-only"> Nouvelle</span></button>
+    <button id="conv-delete" type="button" class="danger" title="Supprimer cette conversation"><span class="wide-only">Supprimer</span><span class="narrow-only">🗑</span></button>`;
   $("#tab").classList.add("chat");
   $("#tab").innerHTML = `
     <div class="thread-scroll">
@@ -609,8 +665,9 @@ function renderQuestions() {
     </div>
     <div class="composer"><div class="col">
       <div class="input-row">
-        <textarea id="question" rows="1" placeholder="Pose une question… puis enchaîne : « et pour le lot 2 ? »"></textarea>
-        <button id="go" class="primary">Envoyer</button>
+        <textarea id="question" rows="1" placeholder="Pose une question sur le dossier…"></textarea>
+        <button type="button" class="narrow-only" id="opts" aria-label="Options" title="Options">⚙</button>
+        <button id="go" class="primary" aria-label="Envoyer"><span class="wide-only">Envoyer</span><span class="narrow-only">➤</span></button>
       </div>
       <div class="options">
         <div class="seg" role="group" aria-label="Mode">
@@ -638,6 +695,7 @@ function renderQuestions() {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
   });
   $("#question").addEventListener("input", (e) => autoGrow(e.target));
+  $("#opts").addEventListener("click", () => $(".composer").classList.toggle("show-options"));
   $("#conv-select").addEventListener("change", (e) => {
     state.conversationId = e.target.value ? Number(e.target.value) : null;
     loadConversation();
