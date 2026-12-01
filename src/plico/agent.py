@@ -82,6 +82,10 @@ Rédaction d'un document :
 - Cite [n] après chaque élément tiré du dossier (référence, objet, dates, montants, articles) ; les citations seront retirées à l'export.
 - N'invente rien sur l'entreprise : utilise le profil « Mon entreprise » s'il est donné ; pour ce que ni le dossier ni le profil ne disent, écris [à compléter : ce qu'il faut] (nom, adresse, références, signataire…).
 - Demande d'éclaircissements : une question numérotée par point obscur ou contradictoire, chacune avec l'article concerné.
+- Avis rectificatif : pour chaque modification, l'article concerné, la rédaction actuelle (citée) et la nouvelle rédaction ; la nouvelle valeur (date, pièce, montant) vient de l'utilisateur, sinon [à compléter : nouvelle valeur]. Rappelle que les autres dispositions restent inchangées.
+- Demande de compléments : les pièces manquantes ou à régulariser, chacune avec l'exigence du dossier citée, et le délai de réponse ([à compléter] s'il n'est pas donné).
+- Lettre de notification ou aux candidats non retenus : appuie-toi sur les offres et le rapport d'analyse s'ils sont dans le projet ; sinon, attributaire, montant, classement, motifs de rejet et voies de recours sont [à compléter]. N'invente jamais un résultat d'analyse.
+- Autre courrier : suis l'objet donné par l'utilisateur.
 
 Go / no-go (soumissionnaire seulement) :
 - Passe en revue au moins : délai restant (compter_jours depuis la date du jour), capacités exigées (références, qualifications, chiffre d'affaires, moyens), caution et garanties, pénalités, conditions de paiement, critères d'attribution, points d'attention.
@@ -167,8 +171,10 @@ TOOLS = [
     ),
     Tool(
         "proposer_document",
-        "Propose un brouillon de document (courrier, demande d'éclaircissements, trame de mémoire technique, "
-        "réponse aux candidats). RIEN n'est enregistré : l'utilisateur relit, corrige et valide ou refuse.",
+        "Propose un brouillon de document (demande d'éclaircissements, courrier d'accompagnement, trame de "
+        "mémoire technique, réponse aux candidats, avis rectificatif, demande de compléments, lettre de "
+        "notification ou de rejet, autre courrier). RIEN n'est enregistré : l'utilisateur relit, corrige "
+        "et valide ou refuse.",
         {"type": "object", "properties": {
             "type": {"type": "string", "enum": list(actions.DOCUMENT_TYPES), "description": "Type de document"},
             "titre": {"type": "string", "description": "Titre : « Demande d'éclaircissements – AO n° 12/2026 »"},

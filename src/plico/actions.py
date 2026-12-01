@@ -42,6 +42,10 @@ DOCUMENT_TYPES = {
     "lettre_accompagnement": "Courrier d'accompagnement de l'offre",
     "memoire_technique": "Trame de mémoire technique",
     "reponse_candidats": "Réponse aux questions des candidats",
+    "avis_rectificatif": "Avis rectificatif",
+    "demande_complements": "Demande de compléments à un candidat",
+    "lettre_notification": "Lettre de notification à l'attributaire",
+    "lettre_rejet": "Lettre aux candidats non retenus",
     "courrier": "Autre courrier",
 }
 MAX_TITLE_CHARS = 200

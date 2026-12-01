@@ -322,3 +322,15 @@ def test_web_document_and_go_no_go_are_applied_only_as_the_user_decided(tmp_path
     assert client.get(f"/api/projects/{bidder}/decision").json()["outcome"]["decision"] == "no_go"
     assert client.delete(f"/api/drafts/{drafts[0]['id']}").status_code == 200
     assert client.get(f"/api/drafts/{drafts[0]['id']}/docx").status_code == 404
+
+
+def test_buyer_documents_are_offered_to_the_agent():
+    from plico.agent import TOOLS
+
+    schema = next(t for t in TOOLS if t.name == "proposer_document").parameters["properties"]["type"]["enum"]
+    for doc_type in ("avis_rectificatif", "demande_complements", "lettre_notification", "lettre_rejet", "courrier"):
+        assert doc_type in schema
+    item, _ = actions.draft_document("avis_rectificatif", "Avis rectificatif n° 1",
+                                     "Article 9 : la date du 15 décembre 2026 [1] est remplacée par "
+                                     "[à compléter : nouvelle date].", [DEADLINE])
+    assert item["placeholders"] == 1 and actions.document_problems(item) == []

@@ -240,7 +240,7 @@
   .draft-list a { font-size: 13px; color: var(--accent); text-decoration: none; }
   .draft-editor { width: 100%; display: flex; flex-direction: column; gap: 8px; padding: 6px 0 10px; }
   .suivi-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
-  .suivi-actions select { width: auto; }
+  .suivi-actions select { width: auto; } .suivi-actions input { flex: 1 1 220px; width: auto; }
   /* Pied de réponse : une seule ligne (sources à gauche, vérification à droite). */
   details.sources { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
   details.sources > summary { list-style: none; display: flex; align-items: center; gap: 10px; margin: 0;
@@ -1509,10 +1509,20 @@ const AGENT_REQUESTS = {
     + "partie ce qu'il faut y mettre, avec les exigences du dossier citées.",
   reponse_candidats: "Rédige un modèle de réponse aux questions des candidats, qui rappelle les dispositions "
     + "du dossier (dates, pièces, critères) en citant les articles.",
+  avis_rectificatif: "Rédige un avis rectificatif de ce dossier : pour chaque point à modifier, l'article, "
+    + "la rédaction actuelle et la nouvelle rédaction (laisse [à compléter] pour les nouvelles valeurs).",
+  demande_complements: "Rédige une demande de compléments à un candidat : les pièces manquantes ou à "
+    + "régulariser, chacune avec l'exigence du dossier, et le délai pour répondre.",
+  lettre_notification: "Rédige la lettre de notification du marché à l'attributaire, à partir du dossier "
+    + "(et des offres et du rapport d'analyse s'ils sont dans le projet).",
+  lettre_rejet: "Rédige la lettre aux candidats non retenus, à partir du dossier (et des offres et du "
+    + "rapport d'analyse s'ils sont dans le projet), avec les motifs et les voies de recours.",
+  courrier: "Rédige un courrier au sujet de ce dossier. Objet du courrier : ",
 };
 const DOCS_BY_ROLE = {
-  soumissionnaire: ["demande_eclaircissements", "lettre_accompagnement", "memoire_technique"],
-  acheteur: ["reponse_candidats"],
+  soumissionnaire: ["demande_eclaircissements", "lettre_accompagnement", "memoire_technique", "courrier"],
+  acheteur: ["reponse_candidats", "avis_rectificatif", "demande_complements", "lettre_notification",
+             "lettre_rejet", "courrier"],
 };
 
 function askAgent(question) {
@@ -1579,6 +1589,7 @@ async function renderSuivi() {
         <button class="${tasks.length ? "" : "primary"}" data-ask="checklist">Checklist et échéancier</button>
         ${docChoices.length ? `<select id="doc-choice" aria-label="Document à rédiger">${docChoices.map((k) =>
           `<option value="${k}">${esc(state.meta.document_types[k])}</option>`).join("")}</select>
+          <input id="doc-subject" maxlength="300" placeholder="Objet du courrier : de quoi s'agit-il ?" hidden>
           <button data-ask="document">Rédiger</button>` : ""}
         ${role === "soumissionnaire" ? `<button data-ask="go_no_go">Aide au go / no-go</button>` : ""}
       </div>
@@ -1589,6 +1600,10 @@ async function renderSuivi() {
         <button type="submit">Ajouter</button>
       </form>
     </div></div>`;
+  $("#doc-choice")?.addEventListener("change", (e) => {  // « Autre courrier » : demander l'objet
+    $("#doc-subject").hidden = e.target.value !== "courrier";
+    if (!$("#doc-subject").hidden) $("#doc-subject").focus();
+  });
   $("#add-task").addEventListener("submit", async (e) => {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(e.target));
@@ -1607,6 +1622,11 @@ async function renderSuivi() {
   };
   $("#tab").onclick = async (e) => {
     const t = e.target.closest?.("button") || e.target, data = t.dataset || {};
+    if (data.ask === "document" && $("#doc-choice").value === "courrier") {  // l'agent doit savoir de quoi parler
+      const subject = $("#doc-subject").value.trim();
+      if (!subject) { $("#doc-subject").focus(); return showError("Indique l'objet du courrier à rédiger."); }
+      return askAgent(AGENT_REQUESTS.courrier + subject);
+    }
     if (data.ask) return askAgent(AGENT_REQUESTS[data.ask === "document" ? $("#doc-choice").value : data.ask]);
     if (data.remove) {
       if (!confirm("Supprimer cet élément du suivi ?")) return;
