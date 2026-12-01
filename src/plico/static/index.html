@@ -40,9 +40,14 @@
   .auth-card .seg { display: flex; align-self: stretch; }
   .auth-card .seg button { flex: 1; padding: 9px 12px; }
   .account-box { margin-top: auto; border-top: 1px solid var(--line); padding-top: 10px; display: flex;
-                 flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
-  .account-box .who { flex: 1 1 100%; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .account-box button { padding: 4px 10px; font-size: 13px; }
+                 flex-direction: column; gap: 8px; font-size: 13px; }
+  .account-box .who-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .account-box .who { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .account-box .link { border: none; background: none; padding: 0; color: var(--muted); font-size: 12.5px;
+                       text-decoration: underline; flex: none; }
+  .account-box .link:hover { color: var(--danger); }
+  .account-actions { display: flex; gap: 6px; }
+  .account-actions button { flex: 1; padding: 6px 8px; font-size: 13px; white-space: nowrap; }
   .account-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
   .account-form h1 { margin: 0; font-size: 18px; }
   .field-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
@@ -1932,10 +1937,11 @@ $("#auth-form").addEventListener("submit", async (e) => {
 
 function renderAccountBox() {
   const me = state.me;
-  $("#account-box").innerHTML = me ? `<span class="who" title="${esc(me.email)}">${esc(me.email)}${me.is_admin ? " · admin" : ""}</span>
-    <button type="button" id="open-account">Mon compte</button>
-    ${me.is_admin ? `<button type="button" id="open-invites">Invitations</button>` : ""}
-    <button type="button" id="logout">Se déconnecter</button>` : "";
+  $("#account-box").innerHTML = me ? `<div class="who-row">
+      <span class="who" title="${esc(me.email)}">${esc(me.email)}${me.is_admin ? " · admin" : ""}</span>
+      <button type="button" class="link" id="logout" title="Se déconnecter">Déconnexion</button></div>
+    <div class="account-actions"><button type="button" id="open-account">Mon compte</button>
+      ${me.is_admin ? `<button type="button" id="open-invites">Invitations</button>` : ""}</div>` : "";
   $("#open-account")?.addEventListener("click", openAccount);
   $("#open-invites")?.addEventListener("click", openInvites);
   $("#logout")?.addEventListener("click", async () => {
