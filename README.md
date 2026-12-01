@@ -49,7 +49,7 @@ python -m ao_rag init-db
 python -m ao_rag serve
 ```
 
-Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier), puis pose tes questions dans l'onglet Questions. Tu peux enchaîner les questions : l'assistant garde le fil, affiche la question telle qu'il l'a comprise, et les conversations précédentes restent accessibles dans la liste en haut. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. Le mode « Passages seuls » affiche la recherche brute, sans appel au modèle de génération.
+Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier), puis pose tes questions dans l'onglet Questions. Tu peux enchaîner les questions : l'assistant garde le fil, affiche la question telle qu'il l'a comprise, et les conversations précédentes restent accessibles dans la liste en haut. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. Le mode « Passages seuls » affiche la recherche brute, sans appel au modèle de génération. L'en-tête du projet reste fixe ; seule la conversation défile. Les sources de chaque réponse sont repliées (« Sources : … ») et le ✓ indique que tous les chiffres et dates ont été retrouvés dans la source citée. La suppression d'un projet se fait depuis « Modifier ».
 
 ### Ligne de commande
 

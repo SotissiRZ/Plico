@@ -23,13 +23,10 @@
   input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
   .muted { color: var(--muted); } .ok { color: var(--ok); } .err { color: var(--danger); }
 
-  /* --- Mise en page --- */
-  .app { display: grid; grid-template-columns: 300px 1fr; min-height: 100vh; }
-  @media (max-width: 860px) { .app { grid-template-columns: 1fr; }
-    .sidebar { border-right: none; position: static; height: auto; } }
+  /* --- Mise en page : la page ne défile jamais, seule la zone de contenu défile --- */
+  .app { display: grid; grid-template-columns: 280px 1fr; height: 100vh; overflow: hidden; }
   .sidebar { background: var(--panel); border-right: 1px solid var(--line); padding: 16px;
-             display: flex; flex-direction: column; gap: 12px;
-             position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; }
+             display: flex; flex-direction: column; gap: 12px; height: 100vh; overflow-y: auto; }
   .brand { font-weight: 700; font-size: 16px; }
   .brand small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
   .project-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px;
@@ -38,10 +35,19 @@
                   padding: 10px; border-radius: 8px; background: none; }
   .project-item:hover { background: var(--bg); }
   .project-item.active { background: var(--accent-soft); border-color: #c9d6f7; }
-  .project-item .name { font-weight: 600; display: block; overflow-wrap: anywhere; }
+  .project-item .name-row { display: flex; gap: 8px; align-items: baseline; }
+  .project-item .name { font-weight: 600; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .project-item .count { font-size: 12px; color: var(--muted); white-space: nowrap; }
   .project-item .meta { font-size: 12px; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap;
                         align-items: center; margin-top: 3px; }
-  main { padding: 24px; max-width: 1100px; width: 100%; }
+  main { height: 100vh; overflow-y: auto; display: flex; flex-direction: column; min-width: 0; }
+  .page { padding: 24px 28px; }
+  .col { width: 100%; max-width: 880px; margin: 0 auto; }
+  .col.wide { max-width: 1000px; }
+  .tab-body { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 28px 28px; }
+  .tab-body.chat { overflow: hidden; display: flex; flex-direction: column; padding: 0; }
+  .compact, .tab-tools select, .tab-tools button { padding: 4px 10px; font-size: 13px; }
+  select.compact { width: auto; }
 
   /* --- Pastilles --- */
   .badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
@@ -52,19 +58,20 @@
   .badge.due-near { background: #fff3dc; color: var(--warn); border-color: #f2dba8; }
   .badge.due-past { background: #eee; color: #777; }
 
-  /* --- En-tête du projet --- */
-  .project-header { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 16px; }
-  .project-header h1 { margin: 0; font-size: 22px; }
-  .project-header .facts { color: var(--muted); font-size: 14px; display: flex; gap: 6px 14px; flex-wrap: wrap;
-                           margin-top: 4px; }
-  .project-header .actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
-  .project-header select { width: auto; }
-  .notes { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px;
-           font-size: 14px; color: var(--muted); white-space: pre-wrap; margin: -4px 0 16px; }
-  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+  /* --- En-tête du projet : fixe, compact --- */
+  .project-top { flex: none; background: var(--panel); border-bottom: 1px solid var(--line); padding: 14px 28px 0; }
+  .title-row { display: flex; align-items: center; gap: 8px; }
+  .title-row h1 { margin: 0; font-size: 20px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden;
+                  text-overflow: ellipsis; }
+  .facts { color: var(--muted); font-size: 13px; display: flex; gap: 4px 14px; flex-wrap: wrap; align-items: center;
+           margin-top: 4px; }
+  .facts .note { max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
+  .tabs { display: flex; align-items: flex-end; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
   .tabs a { padding: 8px 14px; text-decoration: none; color: var(--muted); border-bottom: 2px solid transparent;
             margin-bottom: -1px; font-weight: 500; }
   .tabs a.on { color: var(--accent); border-bottom-color: var(--accent); }
+  .tab-tools { margin-left: auto; display: flex; gap: 6px; align-items: center; padding-bottom: 6px; min-width: 0; }
+  .tab-tools select { width: auto; max-width: 320px; min-width: 0; }
 
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
@@ -92,18 +99,15 @@
   .doc-table th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfc; }
   .doc-table td.name { font-weight: 500; overflow-wrap: anywhere; }
   .doc-table tr:last-child td { border-bottom: none; }
+  .doc-table a { color: var(--accent); text-decoration: none; font-size: 14px; }
 
   /* --- Questions --- */
   textarea { resize: vertical; min-height: 70px; }
-  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
-  .row label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
-  .row select { width: auto; padding: 5px 8px; }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .seg button { border: none; border-radius: 0; }
   .seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
   .examples { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
   .examples button { font-size: 13px; padding: 4px 10px; border-radius: 999px; color: var(--muted); }
-  #result { margin-top: 20px; }
   .answer { white-space: pre-wrap; font-size: 16px; }
   .cite { display: inline-block; min-width: 22px; padding: 0 6px; margin: 0 1px; border-radius: 6px;
           background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 700;
@@ -117,8 +121,6 @@
   .check-summary.good { background: #e6f4ec; color: var(--ok); }
   .check-summary.warn { background: #fff3dc; color: #7a5200; }
   .check-summary ul { margin: 6px 0 0; padding-left: 20px; }
-  .legend { margin-top: 12px; font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap;
-            align-items: center; }
   .source { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin-top: 10px;
             background: var(--panel); transition: box-shadow .3s; }
   .source.flash { box-shadow: 0 0 0 3px var(--accent); }
@@ -155,6 +157,7 @@
   .role-choice label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
   .role-choice b { display: block; }
   .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+  .dialog-actions .danger { margin-right: auto; }
   /* --- Notifications d'erreur --- */
   .toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px;
             z-index: 100; max-width: min(420px, calc(100vw - 32px)); }
@@ -162,16 +165,42 @@
            padding: 10px 36px 10px 14px; box-shadow: 0 6px 20px rgba(0,0,0,.12); position: relative; }
   .toast button { position: absolute; top: 4px; right: 4px; border: none; background: none; padding: 4px 8px; }
   .warn { color: #9a6700; }
-  /* --- Conversation --- */
-  .chat-bar { display: flex; gap: 8px; align-items: center; }
-  .chat-bar select { flex: 1; min-width: 0; }
-  .thread { display: flex; flex-direction: column; gap: 22px; margin: 14px 0; }
+  /* --- Conversation : le fil défile, la saisie reste en bas --- */
+  .thread-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 28px; }
+  .thread { display: flex; flex-direction: column; gap: 22px; }
   .turn { display: flex; flex-direction: column; gap: 8px; }
   .bubble { align-self: flex-end; max-width: 80%; background: var(--accent); color: #fff; padding: 9px 14px;
             border-radius: 14px 14px 4px 14px; white-space: pre-wrap; }
-  .understood { font-size: 13px; color: var(--muted); font-style: italic; }
-  .composer { position: sticky; bottom: 0; z-index: 5; box-shadow: 0 -6px 18px rgba(0,0,0,.07); }
-  .composer textarea { min-height: 64px; }
+  .understood { font-size: 12.5px; color: var(--muted); font-style: italic; }
+  /* Pied de réponse : une seule ligne (sources à gauche, vérification à droite). */
+  details.sources { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+  details.sources > summary { list-style: none; display: flex; align-items: center; gap: 10px; margin: 0;
+                              font-size: 13px; color: var(--muted); }
+  details.sources > summary::-webkit-details-marker { display: none; }
+  details.sources > summary::before { content: "▸"; width: 10px; }
+  details.sources[open] > summary::before { content: "▾"; }
+  details.sources > summary:hover .label { color: var(--accent); }
+  details.sources .verified { margin-left: auto; color: var(--ok); }
+  .others-title { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; font-weight: 600;
+                  color: var(--muted); margin: 16px 0 0; }
+  .composer { flex: none; background: var(--panel); border-top: 1px solid var(--line); padding: 12px 28px 12px; }
+  .input-row { display: flex; gap: 8px; align-items: flex-end; }
+  .input-row textarea { min-height: 44px; max-height: 180px; resize: none; overflow-y: auto; }
+  .input-row button { height: 44px; padding: 0 18px; }
+  .options { display: flex; gap: 6px 14px; align-items: center; flex-wrap: wrap; margin-top: 8px;
+             font-size: 13px; color: var(--muted); }
+  .options label { display: flex; gap: 6px; align-items: center; }
+  .options select { width: auto; padding: 3px 6px; font-size: 13px; }
+  .options .seg button { padding: 3px 10px; font-size: 13px; }
+  .options .hint { margin-left: auto; font-size: 12px; }
+  /* Petit écran : une seule colonne, la page défile normalement, la saisie reste collée en bas. */
+  @media (max-width: 860px) {
+    .app { display: block; height: auto; overflow: visible; }
+    .sidebar { height: auto; border-right: none; border-bottom: 1px solid var(--line); }
+    main, .tab-body, .tab-body.chat, .thread-scroll { height: auto; overflow: visible; }
+    .composer { position: sticky; bottom: 0; }
+    .options .hint { display: none; }
+  }
   .uploads li { transition: opacity .4s; }
   .uploads li.gone { opacity: 0; }
   .uploads .close { border: none; background: none; padding: 0 6px; margin-left: 4px; color: var(--muted); }
@@ -209,6 +238,7 @@
     </div>
     <label class="field"><span>Notes</span><textarea name="notes" maxlength="5000" rows="3"></textarea></label>
     <div class="dialog-actions">
+      <button type="button" class="danger" id="dialog-delete">Supprimer le projet</button>
       <button type="button" id="dialog-cancel">Annuler</button>
       <button type="submit" class="primary" id="dialog-submit">Créer le projet</button>
     </div>
@@ -315,12 +345,12 @@ function renderProjectList() {
   const current = route().id;
   $("#projects").innerHTML = items.length ? items.map((p) => `<li>
       <a class="project-item ${p.id === current ? "active" : ""}" href="#/p/${p.id}" style="text-decoration:none;color:inherit">
-        <span class="name">${esc(p.name)}</span>
+        <span class="name-row"><span class="name">${esc(p.name)}</span>
+          <span class="count" title="Documents">${p.document_count} doc.</span></span>
         <span class="meta">
           <span class="badge role-${p.role}">${ROLE_SHORT[p.role]}</span>
           <span>${esc(STATUS_LABELS[p.status] || p.status)}</span>
           ${deadlineBadge(p.deadline)}
-          <span>· ${p.document_count} doc.</span>
         </span>
       </a></li>`).join("")
     : `<li class="muted" style="padding:8px">${state.projects.length ? "Aucun projet ne correspond." : "Aucun projet pour l'instant."}</li>`;
@@ -335,12 +365,12 @@ async function render() {
     if (state.project?.id !== id) {
       state.docFilter = null;
       state.conversationId = undefined; state.conversations = []; state.messages = [];
-      $("#main").innerHTML = `<p class="muted"><span class="spinner"></span>Chargement du projet…</p>`;
+      $("#main").innerHTML = `<p class="page muted"><span class="spinner"></span>Chargement du projet…</p>`;
     }
     [state.project, state.documents] = await Promise.all([
       api(`/api/projects/${id}`), api(`/api/projects/${id}/documents`)]);
   } catch (error) {
-    $("#main").innerHTML = `<div class="error-box">${esc(error.message)}</div>`;
+    $("#main").innerHTML = `<div class="page"><div class="error-box">${esc(error.message)}</div></div>`;
     return;
   }
   // Sans document, on ouvre directement l'onglet Documents : c'est la seule chose à faire.
@@ -351,7 +381,7 @@ async function render() {
 function renderHome() {
   state.project = null;
   const hasProjects = state.projects.length > 0;
-  $("#main").innerHTML = `<div class="empty">
+  $("#main").innerHTML = `<div class="page"><div class="empty">
     <h1>${hasProjects ? "Choisis un projet" : "Bienvenue"}</h1>
     <p>Un <b>projet</b> regroupe tous les documents d'un appel d'offres (RC, CPS, BPU, avenants…).
        Les questions ne portent que sur les documents du projet ouvert.</p>
@@ -360,39 +390,38 @@ function renderHome() {
       <div><b>1. Crée un projet</b><span class="muted">Un par appel d'offres, que tu y répondes ou que tu le publies.</span></div>
       <div><b>2. Ajoute les PDF</b><span class="muted">Glisse le dossier : texte et pages scannées sont lus et indexés.</span></div>
       <div><b>3. Pose tes questions</b><span class="muted">Chaque réponse cite le document et la page, chiffres vérifiés.</span></div>
-    </div></div>`;
+    </div></div></div>`;
 }
 
 function renderProject() {
   const p = state.project;
   const statuses = state.meta.statuses[p.role];
   const facts = [
+    `<span class="badge role-${p.role}">${esc(state.meta.roles[p.role])}</span>`,
     p.reference && `<span>Réf. ${esc(p.reference)}</span>`,
-    p.organization && `<span>${esc(p.organization)}</span>`,
+    p.organization && `<span>Maître d'ouvrage : ${esc(p.organization)}</span>`,
     p.deadline && `<span>Date limite : <b>${esc(formatDate(p.deadline))}</b> ${deadlineBadge(p.deadline)}</span>`,
+    p.notes && `<span class="note" title="${esc(p.notes)}">${esc(p.notes)}</span>`,
   ].filter(Boolean).join("");
+  // En-tête fixe ; seule la section #tab défile en dessous.
   $("#main").innerHTML = `
-    <div class="project-header">
-      <div>
-        <h1>${esc(p.name)}</h1>
-        <div class="facts"><span class="badge role-${p.role}">${esc(state.meta.roles[p.role])}</span>${facts}</div>
-      </div>
-      <div class="actions">
-        <select id="status" aria-label="Statut">${statuses.map((s) =>
+    <header class="project-top">
+      <div class="title-row">
+        <h1 title="${esc(p.name)}">${esc(p.name)}</h1>
+        <select id="status" class="compact" aria-label="Statut">${statuses.map((s) =>
           `<option value="${s}" ${s === p.status ? "selected" : ""}>${esc(STATUS_LABELS[s] || s)}</option>`).join("")}</select>
-        <button id="edit-project">Modifier</button>
-        <button class="danger" id="delete-project" title="Supprimer le projet">Supprimer</button>
+        <button id="edit-project" class="compact">Modifier</button>
       </div>
-    </div>
-    ${p.notes ? `<div class="notes">${esc(p.notes)}</div>` : ""}
-    <nav class="tabs">
-      <a href="#/p/${p.id}" class="${state.tab === "questions" ? "on" : ""}">Questions</a>
-      <a href="#/p/${p.id}/documents" class="${state.tab === "documents" ? "on" : ""}">Documents (${state.documents.length})</a>
-    </nav>
-    <section id="tab"></section>`;
+      <div class="facts">${facts}</div>
+      <nav class="tabs">
+        <a href="#/p/${p.id}" class="${state.tab === "questions" ? "on" : ""}">Questions</a>
+        <a href="#/p/${p.id}/documents" class="${state.tab === "documents" ? "on" : ""}">Documents (${state.documents.length})</a>
+        <div class="tab-tools" id="tab-tools"></div>
+      </nav>
+    </header>
+    <section id="tab" class="tab-body"></section>`;
   $("#status").addEventListener("change", (e) => updateProject({status: e.target.value}));
   $("#edit-project").addEventListener("click", () => openProjectDialog(p));
-  $("#delete-project").addEventListener("click", deleteProject);
   state.tab === "documents" ? renderDocuments() : renderQuestions();
 }
 
@@ -433,6 +462,7 @@ function openProjectDialog(project = null) {
       <span><b>${ROLE_TITLES[key]}</b><span class="muted">${esc(label)}</span></span></label>`).join("");
   fillStatuses(role, project?.status);
   $("#status-field").style.display = project ? "" : "none";
+  $("#dialog-delete").hidden = !project;
   if (project) {
     for (const key of ["name", "reference", "organization", "notes"]) form.elements[key].value = project[key] || "";
     form.elements.deadline.value = toLocalInput(project.deadline);
@@ -446,6 +476,7 @@ function fillStatuses(role, current) {
 }
 $("#role-choice").addEventListener("change", (e) => fillStatuses(e.target.value));
 $("#dialog-cancel").addEventListener("click", () => dialog.close());
+$("#dialog-delete").addEventListener("click", () => { dialog.close(); deleteProject(); });
 $("#new-project").addEventListener("click", () => openProjectDialog());
 
 form.addEventListener("submit", async (e) => {
@@ -474,7 +505,7 @@ form.addEventListener("submit", async (e) => {
 // --- Onglet Documents --------------------------------------------------------
 function renderDocuments() {
   const docs = state.documents;
-  $("#tab").innerHTML = `
+  $("#tab").innerHTML = `<div class="col wide">
     <div id="drop" tabindex="0" role="button">
       <b>Glisse les PDF du dossier ici</b><br>ou clique pour les choisir (RC, CPS, BPU, avenants…)
     </div>
@@ -489,7 +520,7 @@ function renderDocuments() {
           <a href="/api/documents/${d.id}/file" target="_blank">Ouvrir</a>
           <button class="danger" style="margin-left:8px;padding:3px 8px" data-delete="${d.id}">Supprimer</button></td>
       </tr>`).join("")}</tbody></table>`
-    : `<p class="muted" style="margin-top:16px">Aucun document dans ce projet pour l'instant.</p>`}`;
+    : `<p class="muted" style="margin-top:16px">Aucun document dans ce projet pour l'instant.</p>`}</div>`;
   const drop = $("#drop");
   drop.addEventListener("click", () => $("#file").click());
   drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") $("#file").click(); });
@@ -561,21 +592,27 @@ async function uploadFiles(files) {
 function renderQuestions() {
   const docs = state.documents;
   if (!docs.length) {
-    $("#tab").innerHTML = `<div class="panel empty" style="padding:40px">
+    $("#tab").innerHTML = `<div class="col panel empty" style="padding:40px">
       <p>Ajoute d'abord les documents de l'appel d'offres.</p>
       <a href="#/p/${state.project.id}/documents"><button class="primary">Ajouter des PDF</button></a></div>`;
     return;
   }
+  // Choix de la conversation : sur la ligne des onglets, pour ne pas ajouter de rangée.
+  $("#tab-tools").innerHTML = `
+    <select id="conv-select" aria-label="Conversation"></select>
+    <button id="conv-new" type="button">+ Nouvelle</button>
+    <button id="conv-delete" type="button" class="danger" title="Supprimer cette conversation">Supprimer</button>`;
+  $("#tab").classList.add("chat");
   $("#tab").innerHTML = `
-    <div class="chat-bar">
-      <select id="conv-select" aria-label="Conversation"></select>
-      <button id="conv-new" type="button">+ Nouvelle conversation</button>
-      <button id="conv-delete" type="button" class="danger">Supprimer</button>
+    <div class="thread-scroll">
+      <div id="thread" class="thread col"><p class="muted"><span class="spinner"></span>Chargement…</p></div>
     </div>
-    <div id="thread" class="thread"><p class="muted"><span class="spinner"></span>Chargement…</p></div>
-    <div class="panel composer">
-      <textarea id="question" placeholder="Pose une question… puis enchaîne : « et pour le lot 2 ? »"></textarea>
-      <div class="row">
+    <div class="composer"><div class="col">
+      <div class="input-row">
+        <textarea id="question" rows="1" placeholder="Pose une question… puis enchaîne : « et pour le lot 2 ? »"></textarea>
+        <button id="go" class="primary">Envoyer</button>
+      </div>
+      <div class="options">
         <div class="seg" role="group" aria-label="Mode">
           <button type="button" data-mode="ask" class="${state.mode === "ask" ? "on" : ""}"
             title="L'IA rédige une réponse sourcée et tient compte de la conversation">Réponse rédigée</button>
@@ -588,9 +625,9 @@ function renderQuestions() {
           </select></label>
         <label>Passages
           <select id="k"><option>5</option><option selected>8</option><option>12</option><option>20</option></select></label>
-        <button id="go" class="primary" style="margin-left:auto">Envoyer</button>
+        <span class="hint">Entrée : envoyer · Maj+Entrée : nouvelle ligne</span>
       </div>
-    </div>`;
+    </div></div>`;
   $("#tab").querySelectorAll(".seg button").forEach((b) => b.addEventListener("click", () => {
     state.mode = b.dataset.mode;
     $("#tab").querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b));
@@ -600,6 +637,7 @@ function renderQuestions() {
   $("#question").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
   });
+  $("#question").addEventListener("input", (e) => autoGrow(e.target));
   $("#conv-select").addEventListener("change", (e) => {
     state.conversationId = e.target.value ? Number(e.target.value) : null;
     loadConversation();
@@ -627,6 +665,11 @@ function renderQuestions() {
   });
   loadConversation();
   $("#question").focus();
+}
+
+function autoGrow(textarea) {
+  textarea.style.height = "auto";
+  textarea.style.height = `${Math.min(textarea.scrollHeight + 2, 180)}px`;
 }
 
 async function loadConversation() {
@@ -689,6 +732,7 @@ async function send(text) {
   const button = $("#go");
   button.disabled = true;
   $("#question").value = "";
+  autoGrow($("#question"));
   if (!state.messages.length) $("#thread").innerHTML = "";
   $("#thread").querySelectorAll("details[open]").forEach((d) => d.removeAttribute("open"));
   const turn = document.createElement("section");
@@ -718,7 +762,7 @@ async function send(text) {
   } catch (error) {
     turn.querySelector(".pending").outerHTML = `<div class="error-box">${esc(error.message)}<br>`
       + `<span class="muted">Cette question n'a pas été enregistrée : tu peux la renvoyer.</span></div>`;
-    if ($("#question") && !$("#question").value) $("#question").value = query;
+    if ($("#question") && !$("#question").value) { $("#question").value = query; autoGrow($("#question")); }
   } finally {
     clearInterval(timer);
     button.disabled = false;
@@ -773,33 +817,35 @@ function renderAnswer(text, sourceCount, checks) {
 }
 
 function checkSummary(checks) {
-  if (!checks.length) return "";
+  // Affiché seulement s'il y a quelque chose à vérifier ; sinon, un simple ✓ en pied de réponse.
   const bad = checks.filter((c) => c.status !== "ok");
-  if (!bad.length) {
-    return `<div class="check-summary good">✓ ${checks.length} chiffre(s) et date(s) retrouvé(s) mot pour mot `
-      + `dans la source citée.</div>`;
-  }
+  if (!bad.length) return "";
   const items = bad.map((c) => `<li><b>${esc(c.text)}</b> : ${esc(FACT_LABELS[c.status](c))}</li>`).join("");
   return `<div class="check-summary warn">⚠ ${bad.length} valeur(s) sur ${checks.length} à vérifier :
     <ul>${items}</ul></div>`;
 }
 
-// Sources repliées : la réponse d'abord ; un clic sur [n] ou sur le résumé les déplie.
+// Sources repliées : la réponse d'abord ; un clic sur [n] ou sur « Sources » les déplie.
 function renderAsk(r) {
   const cited = new Set(r.cited);
-  const citedCards = r.cited.map((n) => sourceCard(r.sources[n - 1], n, true)).join("");
   const others = r.sources.map((s, i) => [s, i + 1]).filter(([, n]) => !cited.has(n));
   const checks = r.checks || [];
+  const allGood = checks.length && checks.every((c) => c.status === "ok");
+  const label = [r.cited.length && `${r.cited.length} citée${r.cited.length > 1 ? "s" : ""}`,
+                 others.length && `${others.length} autre${others.length > 1 ? "s" : ""} passage${others.length > 1 ? "s" : ""}`]
+    .filter(Boolean).join(" · ");
   return `<div class="panel">${checkSummary(checks)}
       <div class="answer">${renderAnswer(r.answer, r.sources.length, checks)}</div>
-      ${checks.length ? `<div class="legend"><span class="fact ok">vérifié</span>
-        <span class="fact other">autre source</span><span class="fact uncited">sans citation</span>
-        <span class="fact missing">introuvable</span> · survole une valeur pour le détail</div>` : ""}
-    </div>
-    ${citedCards ? `<details><summary>Voir les sources citées (${r.cited.length})</summary>
-      ${citedCards}</details>` : ""}
-    ${others.length ? `<details><summary>Autres passages envoyés au modèle (${others.length})</summary>
-      ${others.map(([s, n]) => sourceCard(s, n, false)).join("")}</details>` : ""}`;
+      ${r.sources.length ? `<details class="sources">
+        <summary><span class="label">Sources : ${label}</span>
+          ${allGood ? `<span class="verified" title="Chaque chiffre et date de la réponse a été retrouvé mot pour mot dans la source citée">`
+            + `✓ ${checks.length} chiffre${checks.length > 1 ? "s" : ""} et date${checks.length > 1 ? "s" : ""} vérifié${checks.length > 1 ? "s" : ""}</span>` : ""}
+        </summary>
+        ${r.cited.map((n) => sourceCard(r.sources[n - 1], n, true)).join("")}
+        ${others.length ? `<p class="others-title">Autres passages envoyés au modèle</p>
+          ${others.map(([s, n]) => sourceCard(s, n, false)).join("")}` : ""}
+      </details>` : ""}
+    </div>`;
 }
 
 function renderSearch(r, open = true) {
