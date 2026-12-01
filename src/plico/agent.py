@@ -21,10 +21,12 @@ Chaque étape est publiée au fur et à mesure (événements), pour que l'interf
 import ast
 import inspect
 import json
+import logging
 import math
 import operator
 import re
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
@@ -35,7 +37,7 @@ from plico import actions
 from plico import db as store
 from plico.answer import CITATION_RE, NOT_FOUND, cited_numbers
 from plico.embeddings import Embedder
-from plico.errors import AppError
+from plico.errors import AppError, explain
 from plico.fiche import LABELS, LIST_FIELDS
 from plico.providers.base import (
     AssistantTurn, Message, Tool, ToolCall, ToolResult, ToolResults, UserText,
@@ -43,6 +45,7 @@ from plico.providers.base import (
 from plico.retrieve import SearchResult, hybrid_search, page_passages
 from plico.verify import verify_answer
 
+log = logging.getLogger(__name__)
 MAX_TURNS = 6  # appels au modèle par question : assez pour 4 ou 5 recherches ciblées
 MAX_CALLS_PER_TURN = 5  # outils demandés d'un coup
 SEARCH_LIMIT = 6  # passages par recherche
@@ -350,8 +353,11 @@ class ProjectToolbox:
             return Outcome("Aucune fiche de synthèse n'a encore été générée : utilise rechercher.", "pas de fiche")
         project = store.get_project(self.connection, self.project_id) or {}
         labels = LABELS[project.get("market_type") or "public"]
-        sources = {s["number"]: SearchResult(s["filename"], s["page"], s["section"], s["content"],
-                                             s["score"], s.get("document_id")) for s in fiche["sources"]}
+        # Les fiches d'avant la lecture intégrale gardaient toutes les sources, dans l'ordre,
+        # sans « number » : leur numéro est alors leur position (comme dans l'interface).
+        sources = {s.get("number", position): SearchResult(s["filename"], s["page"], s.get("section"),
+                                                           s["content"], s.get("score", 0.0), s.get("document_id"))
+                   for position, s in enumerate(fiche["sources"], start=1)}
 
         def refs(numbers: list[int]) -> str:
             return "".join(f"[{pool.add(sources[n])}]" for n in numbers if n in sources)
@@ -513,6 +519,21 @@ class AgentRun:
                 "proposals": self.proposals}
 
 
+def _run_tool(toolbox, call: ToolCall, pool: SourcePool) -> Outcome:
+    """Exécute un outil. Un bug dans un outil ne fait pas échouer toute la réponse : il est
+    consigné dans le journal, et le modèle apprend que l'outil a échoué (il peut s'en passer).
+    Les pannes connues (base arrêtée, quota du fournisseur…) remontent, avec leur message clair."""
+    try:
+        return toolbox.run(call, pool)
+    except Exception as error:
+        if explain(error) is not None:
+            raise
+        reference = uuid.uuid4().hex[:8]
+        log.error("Outil %s en erreur [%s]", call.name, reference, exc_info=error)
+        return Outcome(f"L'outil {call.name} a rencontré une erreur interne : continue sans lui.",
+                       f"erreur interne (référence {reference})", True)
+
+
 def run_agent(
     question: str,
     history: list[tuple[str, str]],
@@ -544,7 +565,7 @@ def run_agent(
             steps.append(step)
             yield {"type": "step", "index": len(steps) - 1, **asdict(step)}
             started = time.monotonic()
-            outcome = toolbox.run(call, pool)
+            outcome = _run_tool(toolbox, call, pool)
             step.status, step.summary = ("error" if outcome.is_error else "done"), outcome.summary
             step.seconds = round(time.monotonic() - started, 2)
             yield {"type": "step", "index": len(steps) - 1, **asdict(step)}

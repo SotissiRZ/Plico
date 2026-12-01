@@ -416,3 +416,35 @@ def test_web_agent_error_becomes_a_readable_event_and_nothing_is_saved(sample_pd
     assert "ne répond pas" in events[0]["detail"]
     assert client.get(f"/api/projects/{pid}/conversations").json() == []
     assert client.post("/api/projects/999/agent", json={"query": "x"}).status_code == 404
+
+
+def test_a_crashing_tool_is_reported_to_the_model_not_to_the_user():
+    class Broken(OfflineToolbox):
+        def _fiche(self, pool):
+            raise KeyError("number")  # un bug dans un outil
+
+    model = ScriptedModel([
+        AssistantTurn("", [_call("consulter_fiche", "f1")], "scenario"),
+        AssistantTurn("Je n'ai pas pu lire la fiche ; voici ce que je sais.", [], "scenario"),
+    ])
+    events = list(run_agent("Résume", [], model, Broken(), "consignes"))
+    result = model.received[1][1][-1].results[0]
+    assert result.is_error and "erreur interne" in result.content
+    assert events[-1]["type"] == "answer" and events[-1]["steps"][0]["status"] == "error"
+
+
+@needs_db
+def test_fiche_tool_reads_fiches_saved_in_the_old_format(sample_pdf):
+    from plico.db import create_project, save_fiche
+    from plico.ingest import ingest_pdf
+
+    with fresh_db() as connection:
+        project = create_project(connection, name="Ancienne fiche")
+        ingest_pdf(connection, sample_pdf, HashEmbedder(), project["id"])
+        old_source = {"filename": "rc.pdf", "page": 2, "section": None, "score": 1.0,
+                      "content": "La caution provisoire est fixée à 25 000 dirhams.", "document_id": None}
+        save_fiche(connection, project["id"], {  # sources sans « number » : numéro = position
+            "fields": {"caution_provisoire": {"valeur": "25 000 dirhams", "sources": [1], "status": "ok"}},
+            "sources": [old_source], "method": "recherche", "passages_read": 1})
+        outcome = ProjectToolbox(connection, project["id"], HashEmbedder()).run(_call("consulter_fiche"), SourcePool())
+        assert "Caution provisoire : 25 000 dirhams [1]" in outcome.content and not outcome.is_error
