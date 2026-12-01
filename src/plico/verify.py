@@ -138,6 +138,11 @@ def _extract(text: str) -> tuple[list[tuple[str, int, int, object]], str]:
     return sorted(found, key=lambda item: item[1]), text
 
 
+def extract_facts(text: str) -> list[tuple[str, object]]:
+    """[(type, valeur canonique)] : dates (j, m, a|None), heures (h, m), nombres (texte)."""
+    return [(kind, value) for kind, _start, _end, value in _extract(text)[0]]
+
+
 def _source_values(source: SearchResult) -> _Values:
     text = f"{source.filename} {source.section or ''} {source.content}"
     values = _Values(set(), set(), set(), "")

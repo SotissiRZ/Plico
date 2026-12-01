@@ -117,12 +117,26 @@ CREATE INDEX messages_conversation_idx ON messages (conversation_id, id);
 """
 
 
+MIGRATION_4_FICHES = """
+-- Une fiche par projet (la dernière générée). document_ids permet de savoir si des
+-- documents ont été ajoutés ou retirés depuis : la fiche est alors à mettre à jour.
+CREATE TABLE fiches (
+    project_id BIGINT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    fields JSONB NOT NULL,
+    sources JSONB NOT NULL,
+    document_ids BIGINT[] NOT NULL,
+    generated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
         (1, _migration_1(dimension)),
         (2, MIGRATION_2_PROJECTS),
         (3, MIGRATION_3_CONVERSATIONS),
+        (4, MIGRATION_4_FICHES),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("
@@ -362,3 +376,33 @@ def delete_conversation(connection: psycopg.Connection, conversation_id: int) ->
     ).rowcount
     connection.commit()
     return deleted > 0
+
+
+# --- Fiches de synthèse ------------------------------------------------------------
+
+def save_fiche(connection: psycopg.Connection, project_id: int, fiche: dict) -> dict:
+    """Enregistre la fiche (remplace la précédente) avec la liste des documents utilisés."""
+    document_ids = [d["id"] for d in list_documents(connection, project_id)]
+    connection.execute(
+        """
+        INSERT INTO fiches (project_id, fields, sources, document_ids) VALUES (%s, %s, %s, %s)
+        ON CONFLICT (project_id) DO UPDATE SET fields = EXCLUDED.fields,
+            sources = EXCLUDED.sources, document_ids = EXCLUDED.document_ids, generated_at = now()
+        """,
+        (project_id, Jsonb(fiche["fields"]), Jsonb(fiche["sources"]), document_ids),
+    )
+    connection.commit()
+    return get_fiche(connection, project_id)
+
+
+def get_fiche(connection: psycopg.Connection, project_id: int) -> dict | None:
+    """La fiche, et `stale` = des documents ont changé depuis sa génération."""
+    with connection.cursor(row_factory=dict_row) as cursor:
+        fiche = cursor.execute(
+            "SELECT fields, sources, document_ids, generated_at FROM fiches WHERE project_id = %s",
+            (project_id,),
+        ).fetchone()
+    if fiche is not None:
+        current = sorted(d["id"] for d in list_documents(connection, project_id))
+        fiche["stale"] = sorted(fiche["document_ids"]) != current
+    return fiche

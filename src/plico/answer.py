@@ -8,6 +8,7 @@ from typing import Protocol
 import psycopg
 from google import genai
 from google.genai import types
+from pydantic import BaseModel
 
 from plico.embeddings import Embedder
 from plico.errors import ServiceUnavailable
@@ -18,6 +19,7 @@ from plico.verify import Check, verify_answer
 log = logging.getLogger(__name__)
 # Une réponse prend normalement quelques secondes ; au-delà, Gemini est surchargé.
 REQUEST_TIMEOUT_SECONDS = 25
+STRUCTURED_TIMEOUT_SECONDS = 90
 # Après une panne du modèle principal, on passe directement au secours pendant ce temps.
 SKIP_PRIMARY_SECONDS = 600
 
@@ -42,7 +44,9 @@ CITATION_RE = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]")
 
 
 class Generator(Protocol):
-    def generate(self, system: str, prompt: str) -> str: ...
+    def generate(self, system: str, prompt: str, schema: type[BaseModel] | None = None) -> str:
+        """Texte libre ; ou, avec `schema`, un JSON conforme à ce modèle Pydantic."""
+        ...
 
 
 class GeminiGenerator:
@@ -57,12 +61,18 @@ class GeminiGenerator:
         self.fallback = fallback_model if fallback_model and fallback_model != model else None
         self.skip_primary_until = 0.0
 
-    def generate(self, system: str, prompt: str) -> str:
+    def generate(self, system: str, prompt: str, schema: type[BaseModel] | None = None) -> str:
         config = types.GenerateContentConfig(
             system_instruction=system,
             temperature=0.1,
             thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
         )
+        if schema is not None:
+            # Sortie structurée : Gemini doit produire un JSON conforme au schéma.
+            # Une extraction complète est plus longue qu'une réponse : délai plus large.
+            config.response_mime_type = "application/json"
+            config.response_json_schema = schema.model_json_schema()
+            config.http_options = types.HttpOptions(timeout=STRUCTURED_TIMEOUT_SECONDS * 1000)
         models = [self.primary, self.fallback] if self.fallback else [self.primary]
         if self.fallback and time.monotonic() < self.skip_primary_until:
             models = [self.fallback]
@@ -101,6 +111,11 @@ class Answer:
 
 
 def build_prompt(question: str, sources: list[SearchResult]) -> str:
+    return format_sources(sources) + f"\n\nQuestion : {question}"
+
+
+def format_sources(sources: list[SearchResult]) -> str:
+    """Passages numérotés à partir de 1 : le modèle les cite par ce numéro."""
     blocks = []
     for number, source in enumerate(sources, start=1):
         section = f" | {source.section}" if source.section else ""
@@ -108,7 +123,7 @@ def build_prompt(question: str, sources: list[SearchResult]) -> str:
             f'<source id="{number}" document="{source.filename}" page="{source.page}{section}">\n'
             f"{source.content}\n</source>"
         )
-    return "Sources :\n\n" + "\n\n".join(blocks) + f"\n\nQuestion : {question}"
+    return "Sources :\n\n" + "\n\n".join(blocks)
 
 
 def cited_numbers(text: str, source_count: int) -> list[int]:

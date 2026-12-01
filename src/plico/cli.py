@@ -5,9 +5,12 @@ from pathlib import Path
 from plico.answer import GeminiGenerator, answer_question
 from plico.config import load_settings
 from plico.conversation import HISTORY_TURNS, answer_in_conversation
-from plico.db import ROLES, connect, create_project, get_project, init_schema, list_projects
+from plico.db import (
+    ROLES, connect, create_project, get_project, init_schema, list_projects, save_fiche,
+)
 from plico.embeddings import GeminiEmbedder
 from plico.errors import AppError, explain
+from plico.fiche import build_fiche, fiche_as_text
 from plico.ingest import ingest_pdf
 from plico.retrieve import hybrid_search
 from plico.verify import STATUS_LABELS
@@ -105,6 +108,8 @@ def run() -> None:
     chat = commands.add_parser("chat", help="Conversation : enchaîne les questions sur un projet")
     chat.add_argument("--project", type=int, required=True)
     chat.add_argument("-k", type=int, default=8)
+    fiche = commands.add_parser("fiche", help="Génère la fiche de synthèse d'un projet")
+    fiche.add_argument("--project", type=int, required=True)
     serve = commands.add_parser("serve", help="Lance l'interface web")
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--host", default="127.0.0.1",
@@ -180,6 +185,14 @@ def run() -> None:
                 settings.gemini_api_key, settings.generation_model, settings.fallback_model
             )
             chat_loop(connection, embedder, generator, args.project, args.k)
+        elif args.command == "fiche":
+            generator = GeminiGenerator(
+                settings.gemini_api_key, settings.generation_model, settings.fallback_model
+            )
+            built = build_fiche(connection, args.project, embedder, generator)
+            save_fiche(connection, args.project, built)
+            print(fiche_as_text(built))
+            print("\n✓ vérifié dans la source · ⚠ à vérifier · ? sans source")
         else:
             results = hybrid_search(
                 connection, args.query, embedder.embed_query(args.query),

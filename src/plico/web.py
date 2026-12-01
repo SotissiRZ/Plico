@@ -22,6 +22,7 @@ from plico.conversation import answer_in_conversation, history_from_messages
 from plico.config import Settings, load_settings
 from plico.embeddings import Embedder, GeminiEmbedder
 from plico.errors import AppError, explain
+from plico.fiche import LABELS, build_fiche
 from plico.ingest import ingest_pdf
 from plico.retrieve import hybrid_search
 from plico.retry import NETWORK_ERRORS
@@ -317,6 +318,23 @@ def create_app(
             "sources": [asdict(s) for s in answer.sources],
         }
         return reply(project, request, payload, answer.text, connection)
+
+    # --- Fiche de synthèse ---------------------------------------------------------
+
+    @app.get("/api/projects/{project_id}/fiche")
+    def fiche(project=Depends(project_or_404), connection=Depends(db)) -> dict:
+        return {"fiche": store.get_fiche(connection, project["id"]), "labels": LABELS}
+
+    @app.post("/api/projects/{project_id}/fiche")
+    def generate_fiche(
+        project=Depends(project_or_404),
+        connection=Depends(db),
+        embedder=Depends(get_embedder),
+        generator=Depends(get_generator),
+    ) -> dict:
+        # Synchrone (10 à 30 s) : un traitement en arrière-plan viendra avec la mise en ligne.
+        built = build_fiche(connection, project["id"], embedder, generator)
+        return {"fiche": store.save_fiche(connection, project["id"], built), "labels": LABELS}
 
     # --- Conversations -----------------------------------------------------------
 

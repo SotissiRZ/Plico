@@ -220,10 +220,11 @@
     .facts { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; scrollbar-width: none; font-size: 12px; }
     .facts .note, .facts .role-fact { display: none; }
     .facts .due-fact { order: -1; }
-    .tabs { flex-wrap: nowrap; margin-top: 4px; }
+    .tabs { margin-top: 4px; }
+    .tab-tools { width: 100%; order: 5; margin-left: 0; padding: 2px 0 8px; }
+    .tab-tools select { flex: 1; max-width: none; }
     .tabs a { padding: 8px 10px; font-size: 14px; white-space: nowrap; }
     .tab-tools { gap: 4px; }
-    .tab-tools select { max-width: 38vw; font-size: 13px; }
     .tab-body { padding: 14px; }
 
     .thread-scroll { padding: 14px; }
@@ -245,6 +246,40 @@
     dialog form { padding: 18px 18px 0; }
     .dialog-actions { position: sticky; bottom: 0; background: var(--panel); padding: 12px 0 16px;
                       margin-top: 0; border-top: 1px solid var(--line); }
+  }
+  /* --- Fiche de synthèse --- */
+  .notice { background: var(--accent-soft); border: 1px solid #c9d6f7; border-radius: 8px; padding: 8px 12px;
+            margin-bottom: 10px; font-size: 14px; display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; }
+  .notice.warn { background: #fff3dc; border-color: #f2dba8; }
+  .notice.ok { background: #e6f4ec; border-color: #bfe3cd; color: var(--ok); }
+  .notice button { padding: 3px 10px; font-size: 13px; margin-left: auto; }
+  .fiche-key { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  @media (max-width: 1100px) { .fiche-key { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kcard { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px;
+           min-width: 0; }
+  .kcard.big { border-color: #c9d6f7; background: #f7f9ff; }
+  .kcard.empty .kv { color: var(--muted); font-weight: 400; font-size: 14px; }
+  .klabel { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; font-weight: 600; }
+  .kv { font-weight: 600; margin-top: 2px; overflow-wrap: anywhere; }
+  .kmeta { margin-top: 4px; font-size: 12px; display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+  .mark.ok { color: var(--ok); font-weight: 700; }
+  .mark.warn { color: #9a6700; font-weight: 600; cursor: help; font-size: 12px; }
+  .mark.none { color: var(--muted); font-size: 12px; font-style: italic; cursor: help; }
+  .fiche-section { margin-bottom: 14px; }
+  .fiche-section h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+                      margin: 0 0 8px; }
+  .ident-row { display: grid; grid-template-columns: 150px 1fr; gap: 4px 12px; padding: 7px 0;
+               border-bottom: 1px solid var(--line); }
+  .ident-row:last-child { border-bottom: none; }
+  .ident-row .l { color: var(--muted); font-size: 14px; }
+  .two-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  ul.items { margin: 0; padding-left: 18px; }
+  ul.items li { margin: 5px 0; }
+  .panel.attention { background: #fffaf0; border-color: #f2dba8; }
+  .fiche-foot { font-size: 13px; color: var(--muted); }
+  @media (max-width: 760px) {  /* après les règles de base, sinon elles l'emportent */
+    .two-cols, .ident-row { grid-template-columns: 1fr; }
+    .ident-row .l { font-size: 12px; }
   }
   .uploads li { transition: opacity .4s; }
   .uploads li.gone { opacity: 0; }
@@ -328,7 +363,9 @@ const EXAMPLES = {
 const state = {meta: null, projects: [], project: null, documents: [], tab: "questions", mode: "ask",
                docFilter: null, uploading: 0,
                // Conversation ouverte : undefined = pas encore choisie, null = nouvelle.
-               conversationId: undefined, conversations: [], messages: []};
+               conversationId: undefined, conversations: [], messages: [],
+               // Fiche : celle du projet ouvert, et les générations en cours (par projet).
+               fiche: undefined, labels: {}, ficheJobs: {}, ficheErrors: {}, ficheApplied: null};
 
 async function api(path, options = {}) {
   if (options.json !== undefined) {
@@ -383,7 +420,7 @@ function toLocalInput(iso) {  // ISO -> valeur pour <input type="datetime-local"
 
 // --- Navigation : #/p/12 ou #/p/12/documents -----------------------------------
 function route() {
-  const match = location.hash.match(/^#\/p\/(\d+)(?:\/(documents))?/);
+  const match = location.hash.match(/^#\/p\/(\d+)(?:\/(documents|questions))?/);
   return match ? {id: Number(match[1]), tab: match[2] || null} : {id: null, tab: null};
 }
 window.addEventListener("hashchange", render);
@@ -420,6 +457,7 @@ async function render() {
     if (state.project?.id !== id) {
       state.docFilter = null;
       state.conversationId = undefined; state.conversations = []; state.messages = [];
+      state.fiche = undefined; state.ficheApplied = null;
       $("#main").innerHTML = `<div class="page">${mobileTop()}<p class="muted"><span class="spinner"></span>Chargement du projet…</p></div>`;
     }
     [state.project, state.documents] = await Promise.all([
@@ -429,7 +467,7 @@ async function render() {
     return;
   }
   // Sans document, on ouvre directement l'onglet Documents : c'est la seule chose à faire.
-  state.tab = tab || (state.documents.length ? "questions" : "documents");
+  state.tab = tab || (state.documents.length ? "fiche" : "documents");
   renderProject();
 }
 
@@ -470,7 +508,8 @@ function renderProject() {
       </div>
       <div class="facts">${facts}</div>
       <nav class="tabs">
-        <a href="#/p/${p.id}" class="${state.tab === "questions" ? "on" : ""}">Questions</a>
+        <a href="#/p/${p.id}" class="${state.tab === "fiche" ? "on" : ""}">Fiche</a>
+        <a href="#/p/${p.id}/questions" class="${state.tab === "questions" ? "on" : ""}">Questions</a>
         <a href="#/p/${p.id}/documents" class="${state.tab === "documents" ? "on" : ""}">Documents (${state.documents.length})</a>
         <div class="tab-tools" id="tab-tools"></div>
       </nav>
@@ -478,7 +517,7 @@ function renderProject() {
     <section id="tab" class="tab-body"></section>`;
   $("#status").addEventListener("change", (e) => updateProject({status: e.target.value}));
   $("#edit-project").addEventListener("click", () => openProjectDialog(p));
-  state.tab === "documents" ? renderDocuments() : renderQuestions();
+  ({documents: renderDocuments, questions: renderQuestions, fiche: renderFiche})[state.tab]();
 }
 
 async function updateProject(fields) {
@@ -604,8 +643,16 @@ function finishUpload(line, html, lasting) {
   setTimeout(hide, lasting ? 15000 : 5000);
 }
 
+// Re-dessine le projet sans perdre l'historique des envois affiché dans l'onglet Documents.
+function rerenderProject() {
+  const lines = [...($("#uploads")?.children || [])];
+  renderProject();
+  lines.forEach((l) => $("#uploads")?.append(l));
+}
+
 async function uploadFiles(files) {
   const projectId = state.project.id;  // fixé au départ, même si on change de projet entre-temps
+  let added = 0;
   // Un fichier à la fois : l'OCR et les embeddings sont lents, inutile de surcharger.
   for (const file of files) {
     const line = document.createElement("li");
@@ -625,6 +672,7 @@ async function uploadFiles(files) {
     formData.append("file", file);
     try {
       const r = await api(`/api/projects/${projectId}/documents`, {method: "POST", body: formData});
+      added += 1;
       finishUpload(line, `<span class="ok">✓</span> ${esc(r.filename)} : ${r.pages} pages`
         + (r.ocr_pages ? ` (${r.ocr_pages} lues par OCR)` : "") + `, ${r.chunks} morceaux`
         + (r.unreadable_pages ? ` <span class="warn">— ⚠ ${r.unreadable_pages} page(s) scannée(s) `
@@ -635,11 +683,235 @@ async function uploadFiles(files) {
     await loadProjects();
     if (state.project?.id === projectId) {
       state.documents = await api(`/api/projects/${projectId}/documents`);
-      const lines = [...($("#uploads")?.children || [])];
-      renderProject();
-      lines.forEach((l) => $("#uploads")?.append(l));  // garde l'historique des envois
+      rerenderProject();
     }
   }
+  // Nouveaux documents : la fiche de synthèse est refaite automatiquement.
+  if (added) {
+    const line = document.createElement("li");
+    line.innerHTML = `<span class="spinner"></span>Mise à jour de la fiche de synthèse…`;
+    $("#uploads")?.prepend(line);
+    runFiche(projectId).then(({applied}) => finishUpload(line, `<span class="ok">✓</span> Fiche de synthèse à jour`
+        + (applied.length ? ` · ajouté au projet : ${esc(applied.join(", "))}` : "")
+        + ` · <a href="#/p/${projectId}">voir la fiche</a>`, false),
+      (error) => finishUpload(line, `<span class="err">✕ Fiche : ${esc(error.message)}</span>`, true));
+  }
+}
+
+// --- Onglet Fiche de synthèse --------------------------------------------------------
+// La fiche est une DONNÉE structurée : chaque champ a sa valeur, ses sources [n] et le
+// résultat de la vérification. Le code s'en sert (date limite du projet, compte à rebours).
+function renderFiche() {
+  const projectId = state.project.id;
+  if (!state.documents.length) {
+    $("#tab").innerHTML = `<div class="col panel empty" style="padding:40px">
+      <p>La fiche se remplit à partir des documents de l'appel d'offres.</p>
+      <a href="#/p/${projectId}/documents"><button class="primary">Ajouter des PDF</button></a></div>`;
+    return;
+  }
+  $("#tab-tools").innerHTML = `<button id="fiche-regen" type="button" title="Relire les documents et refaire la fiche">↻ Régénérer</button>`;
+  $("#fiche-regen").addEventListener("click", () => runFiche(projectId).catch(() => {}));
+  $("#tab").innerHTML = `<div class="col wide" id="fiche"><p class="muted"><span class="spinner"></span>Chargement…</p></div>`;
+  $("#fiche").addEventListener("click", ficheClick);
+  loadFiche(projectId);
+}
+
+const onFiche = (projectId) => state.project?.id === projectId && state.tab === "fiche" && $("#fiche");
+
+async function loadFiche(projectId) {
+  if (state.ficheJobs[projectId]) return showFicheProgress(projectId);
+  try {
+    const r = await api(`/api/projects/${projectId}/fiche`);
+    if (state.project?.id !== projectId) return;
+    state.fiche = r.fiche; state.labels = r.labels;
+  } catch (error) {
+    if (onFiche(projectId)) $("#fiche").innerHTML = `<div class="error-box">${esc(error.message)}</div>`;
+    return;
+  }
+  if (!onFiche(projectId)) return;
+  // Première ouverture : la fiche est générée automatiquement (sauf si elle vient d'échouer).
+  if (!state.fiche && !state.ficheErrors[projectId]) return runFiche(projectId).catch(() => {});
+  drawFiche();
+}
+
+// Lance la génération, ou rejoint celle déjà en cours pour ce projet.
+function runFiche(projectId) {
+  if (!state.ficheJobs[projectId]) {
+    state.ficheJobs[projectId] = (async () => {
+      try {
+        const r = await api(`/api/projects/${projectId}/fiche`, {method: "POST"});
+        delete state.ficheErrors[projectId];
+        const applied = await autofillProject(projectId, r.fiche);
+        if (state.project?.id === projectId) {
+          state.fiche = r.fiche; state.labels = r.labels; state.ficheApplied = applied;
+        }
+        return {applied};
+      } catch (error) {
+        state.ficheErrors[projectId] = error.message;
+        throw error;
+      } finally {
+        delete state.ficheJobs[projectId];
+      }
+    })();
+  }
+  showFicheProgress(projectId);
+  return state.ficheJobs[projectId];
+}
+
+async function showFicheProgress(projectId) {
+  if (!onFiche(projectId)) return;
+  $("#fiche").innerHTML = `<div class="panel"><span class="spinner"></span>Lecture du dossier et rédaction de la fiche…
+    <span class="elapsed muted"></span>
+    <p class="muted" style="margin:8px 0 0;font-size:14px">Plico cherche chaque information dans les documents,
+    puis vérifie les chiffres et les dates dans les sources citées.</p></div>`;
+  const started = Date.now();
+  const timer = setInterval(() => {
+    const el = $("#fiche .elapsed");
+    if (el) el.textContent = `${Math.round((Date.now() - started) / 1000)} s`;
+  }, 1000);
+  try {
+    const {applied} = await state.ficheJobs[projectId];
+    if (state.project?.id !== projectId) return;
+    if (applied.length) {  // l'en-tête du projet a changé (date limite…)
+      state.project = await api(`/api/projects/${projectId}`);
+      rerenderProject();
+    } else if (onFiche(projectId)) drawFiche();
+  } catch (error) {
+    if (onFiche(projectId)) {
+      $("#fiche").innerHTML = `<div class="error-box">${esc(error.message)}
+        <div style="margin-top:8px"><button data-act="regen">Réessayer</button></div></div>`;
+    }
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+// Ce que la fiche peut apporter au projet : uniquement des valeurs citées et sans alerte.
+function ficheSuggestions(project, fiche) {
+  const f = fiche.fields, out = [];
+  const usable = (v) => v && v.status !== "warn" && v.status !== "uncited";
+  const due = f.date_limite;
+  if (usable(due) && due.iso) {
+    const current = project.deadline ? toLocalInput(project.deadline) : null;
+    if (current !== due.iso) {
+      out.push({field: "deadline", label: "date limite", value: due.valeur,
+                patch: new Date(due.iso).toISOString(), empty: !current});
+    }
+  }
+  for (const [field, key, label] of [["reference", "reference", "référence"],
+                                     ["organization", "maitre_ouvrage", "maître d'ouvrage"]]) {
+    const v = f[key];
+    if (usable(v) && (project[field] || "").trim() !== v.valeur.trim()) {
+      out.push({field, label, value: v.valeur, patch: v.valeur, empty: !project[field]});
+    }
+  }
+  return out;
+}
+
+// Champs vides du projet : remplis automatiquement. Champs déjà remplis : seulement proposés.
+async function autofillProject(projectId, fiche) {
+  const project = await api(`/api/projects/${projectId}`);
+  const fill = ficheSuggestions(project, fiche).filter((s) => s.empty);
+  if (!fill.length) return [];
+  await api(`/api/projects/${projectId}`, {method: "PATCH",
+    json: Object.fromEntries(fill.map((s) => [s.field, s.patch]))});
+  await loadProjects();
+  return fill.map((s) => s.label);
+}
+
+const cites = (ids) => ids.map((n) => `<button class="cite" data-src="${n}" title="Voir la source">${n}</button>`).join("");
+
+function statusMark(v) {
+  if (v.status === "ok") return `<span class="mark ok" title="Chiffres et dates retrouvés dans la source citée">✓</span>`;
+  if (v.status === "warn") {
+    const details = v.checks.filter((c) => c.status !== "ok").map((c) => `${c.text} : ${FACT_LABELS[c.status](c)}`);
+    return `<span class="mark warn" title="${esc(details.join("\n"))}">⚠ à vérifier</span>`;
+  }
+  if (v.status === "uncited") return `<span class="mark none" title="Aucune source citée pour cette valeur">sans source</span>`;
+  return "";
+}
+
+function keyCard(key, big = false) {
+  const f = state.fiche.fields, v = f[key];
+  let body;
+  if (v) {
+    const due = key === "date_limite" && v.iso ? deadlineBadge(new Date(v.iso).toISOString()) : "";
+    body = `<div class="kv">${esc(v.valeur)}</div><div class="kmeta">${due}${cites(v.sources)}${statusMark(v)}</div>`;
+  } else if (["estimation", "caution_provisoire"].includes(key) && f.lots.some((lot) => lot[key])) {
+    body = `<div class="kv">Par lot <span class="muted" style="font-weight:400">(voir les lots)</span></div>`;
+  } else {
+    body = `<div class="kv">Non trouvé dans les documents</div>`;
+  }
+  const empty = !v && body.includes("Non trouvé");
+  return `<div class="kcard ${big ? "big" : ""} ${empty ? "empty" : ""}">
+    <div class="klabel">${esc(state.labels[key])}</div>${body}</div>`;
+}
+
+function itemList(items) {
+  return `<ul class="items">${items.map((i) => `<li>${esc(i.texte)} ${cites(i.sources)}${statusMark(i)}</li>`).join("")}</ul>`;
+}
+
+function drawFiche() {
+  const fiche = state.fiche, f = fiche.fields, L = state.labels;
+  const applied = state.ficheApplied || [];
+  state.ficheApplied = null;
+  const proposals = ficheSuggestions(state.project, fiche).filter((s) => !s.empty);
+  const ident = ["objet", "maitre_ouvrage", "reference"].map((key) => `<div class="ident-row">
+      <div class="l">${esc(L[key])}</div>
+      <div>${f[key] ? `${esc(f[key].valeur)} ${cites(f[key].sources)}${statusMark(f[key])}`
+                    : `<span class="muted">Non trouvé dans les documents</span>`}</div></div>`).join("");
+  const lots = f.lots.length ? `<section class="fiche-section"><h3>${esc(L.lots)} (${f.lots.length})</h3>
+    <table class="doc-table" style="margin-top:0"><thead><tr><th>Lot</th><th>Intitulé</th>
+      <th>Estimation</th><th>Caution provisoire</th><th></th></tr></thead>
+    <tbody>${f.lots.map((lot) => `<tr><td>${esc(lot.numero)}</td><td class="name">${esc(lot.intitule)}</td>
+      <td>${esc(lot.estimation || "—")}</td><td>${esc(lot.caution_provisoire || "—")}</td>
+      <td style="white-space:nowrap">${cites(lot.sources)}${statusMark(lot)}</td></tr>`).join("")}</tbody></table></section>` : "";
+  const list = (key) => `<section class="panel fiche-section"><h3>${esc(L[key])}</h3>
+    ${f[key].length ? itemList(f[key]) : `<p class="muted" style="margin:0">Non trouvé dans les documents.</p>`}</section>`;
+  const documentCount = fiche.document_ids.length;
+  $("#fiche").innerHTML = `
+    ${fiche.stale ? `<div class="notice warn">Des documents ont été ajoutés ou retirés depuis cette fiche.
+      <button data-act="regen">Mettre à jour la fiche</button></div>` : ""}
+    ${applied.length ? `<div class="notice ok">✓ Ajouté au projet depuis la fiche : ${esc(applied.join(", "))}.</div>` : ""}
+    ${proposals.map((s) => `<div class="notice">La fiche indique une autre ${esc(s.label)} : <b>${esc(s.value)}</b>
+      <button data-apply="${s.field}">Appliquer au projet</button></div>`).join("")}
+    <section class="fiche-key">
+      ${keyCard("date_limite", true)}${keyCard("caution_provisoire")}${keyCard("estimation")}${keyCard("delai_execution")}
+      ${keyCard("ouverture_plis")}${keyCard("visite_lieux")}${keyCard("procedure")}${keyCard("mode_depot")}
+    </section>
+    <section class="panel fiche-section">${ident}</section>
+    ${lots}
+    <div class="two-cols">${list("pieces_exigees")}${list("criteres")}</div>
+    ${f.points_attention.length ? `<section class="panel attention fiche-section"><h3>⚠ ${esc(L.points_attention)}</h3>
+      ${itemList(f.points_attention)}</section>` : ""}
+    <details class="sources fiche-foot">
+      <summary><span class="label">Générée le ${esc(formatDate(fiche.generated_at))} à partir de
+        ${documentCount} document${documentCount > 1 ? "s" : ""} · ${fiche.sources.length} passages lus</span></summary>
+      ${fiche.sources.map((s, i) => sourceCard(s, i + 1, false)).join("")}
+    </details>`;
+}
+
+async function ficheClick(e) {
+  const projectId = state.project.id;
+  if (e.target.dataset.act === "regen") return runFiche(projectId).catch(() => {});
+  const field = e.target.dataset.apply;
+  if (field) {
+    const s = ficheSuggestions(state.project, state.fiche).find((x) => x.field === field);
+    try {
+      state.project = await api(`/api/projects/${projectId}`, {method: "PATCH", json: {[field]: s.patch}});
+      await loadProjects();
+      rerenderProject();
+    } catch (error) { showError(error.message); }
+    return;
+  }
+  // Pastille [n] : déplie les passages et montre celui qui est cité.
+  const n = e.target.dataset?.src;
+  const card = n && $(`#fiche [data-card="${n}"]`);
+  if (!card) return;
+  card.closest("details").open = true;
+  card.scrollIntoView({behavior: "smooth", block: "center"});
+  card.classList.add("flash");
+  setTimeout(() => card.classList.remove("flash"), 1200);
 }
 
 // --- Onglet Questions : une conversation ----------------------------------------

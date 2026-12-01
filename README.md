@@ -12,6 +12,7 @@
 - Vérification automatique des chiffres et dates de chaque réponse dans la source citée
 - Interface web locale : liste des projets, création et suivi, documents par projet, questions, sources cliquables
 - Réponse rédigée par Gemini à partir des seuls passages retrouvés, avec citations [n] vers fichier et page
+- Fiche de synthèse automatique : date limite, cautions, lots, pièces à fournir, critères, points d'attention ; chaque champ cité et vérifié, et la date limite, la référence et le maître d'ouvrage complètent le projet
 - Conversations : les questions s'enchaînent comme avec un chatbot (« et pour le lot 2 ? »), chaque conversation est enregistrée dans son projet
 - Gestion des erreurs : messages clairs en français (fichier invalide, Gemini indisponible, base arrêtée…), sans jamais exposer de détail interne
 
@@ -22,7 +23,7 @@ Le projet sert aussi à apprendre l'IA agentique : il est construit étape par �
 | Étape | Contenu | État |
 | --- | --- | --- |
 | 1. Projets | Un appel d'offres = un projet, documents et questions cloisonnés | Fait |
-| 2. Fiche de synthèse | Extraction structurée (objet, lots, cautions, date limite, pièces, critères), chaque champ cité et vérifié | À faire |
+| 2. Fiche de synthèse | Extraction structurée (objet, lots, cautions, date limite, pièces, critères), chaque champ cité et vérifié | Fait |
 | 3. Agent | Boucle agentique avec appel d'outils (Gemini function calling), étapes visibles | À faire |
 | 4. Actions | Checklist, rappels d'échéances, rédaction de documents, go / no-go, avec validation humaine | À faire |
 | 5. Mise en ligne | Comptes, traitement en arrière-plan, stockage, hébergement, quotas, confidentialité | À faire |
@@ -49,7 +50,7 @@ python -m plico init-db
 python -m plico serve
 ```
 
-Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier), puis pose tes questions dans l'onglet Questions. Tu peux enchaîner les questions : l'assistant garde le fil, affiche la question telle qu'il l'a comprise, et les conversations précédentes restent accessibles dans la liste en haut. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. Le mode « Passages seuls » affiche la recherche brute, sans appel au modèle de génération. L'en-tête du projet reste fixe ; seule la conversation défile. Les sources de chaque réponse sont repliées (« Sources : … ») et le ✓ indique que tous les chiffres et dates ont été retrouvés dans la source citée. La suppression d'un projet se fait depuis « Modifier ».
+Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier). La **fiche de synthèse** se génère alors toute seule (onglet Fiche, ouvert par défaut) et se met à jour à chaque ajout de documents ; un clic sur une pastille montre le passage source. Les champs vides du projet (date limite, référence, maître d'ouvrage) sont remplis depuis la fiche ; s'ils sont déjà remplis avec une autre valeur, la fiche propose de les remplacer. Ensuite, puis pose tes questions dans l'onglet Questions. Tu peux enchaîner les questions : l'assistant garde le fil, affiche la question telle qu'il l'a comprise, et les conversations précédentes restent accessibles dans la liste en haut. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. Le mode « Passages seuls » affiche la recherche brute, sans appel au modèle de génération. L'en-tête du projet reste fixe ; seule la conversation défile. Les sources de chaque réponse sont repliées (« Sources : … ») et le ✓ indique que tous les chiffres et dates ont été retrouvés dans la source citée. La suppression d'un projet se fait depuis « Modifier ».
 
 Sur téléphone, les projets s'ouvrent avec le bouton ☰, et les options de question avec ⚙. Pour essayer depuis un téléphone sur le même Wi-Fi : `python -m plico serve --host 0.0.0.0`, puis ouvre `http://<adresse-IP-du-PC>:8000`. Il n'y a pas encore de comptes : n'utilise cette option que sur un réseau de confiance.
 
@@ -62,6 +63,7 @@ python -m plico ingest chemin/vers/pdfs --project 1
 python -m plico search "Quel est le montant de la caution provisoire ?" --project 1
 python -m plico ask "Quel est le montant de la caution provisoire ?" --project 1
 python -m plico chat --project 1                           # conversation dans le terminal
+python -m plico fiche --project 1                          # fiche de synthèse
 ```
 
 `ask` affiche la réponse, les sources citées et la vérification des chiffres. Options : `-k` (nombre de passages envoyés au modèle, 8 par défaut), `--project` et `--document-id` pour limiter la recherche.
@@ -104,6 +106,7 @@ Les appels à Gemini sont relancés automatiquement sur les erreurs temporaires.
 ## Choix techniques
 
 - **Projet = périmètre** : un même PDF peut être dans deux projets (un document distinct par projet). La recherche filtre par projet ; avec ce filtre, pgvector ≥ 0.8 poursuit le parcours de l'index HNSW (`hnsw.iterative_scan`) pour ne pas renvoyer trop peu de résultats. Les fichiers sont rangés dans `data/pdfs/<projet>/`.
+- **Fiche par sortie structurée** : au lieu d'un texte libre, le modèle doit remplir un schéma JSON imposé (classes Pydantic dans `plico/fiche.py`) : chaque champ a sa valeur recopiée, ses sources [n], ou `null` s'il est absent. Les passages sont trouvés par une recherche par champ (« caution provisoire », « date limite de remise des plis »…), pris à tour de rôle pour qu'aucun champ ne soit sacrifié. Le JSON est validé par Pydantic (rejeté s'il est mal formé), puis chaque chiffre et date est vérifié dans la source citée. La date normalisée (`iso`) n'est gardée que si elle correspond à la date recopiée : le code ne fait pas confiance aveuglément au modèle. Seules les valeurs citées et sans alerte peuvent compléter le projet. Le modèle reçoit la consigne de privilégier un avenant ou un rectificatif et de signaler la contradiction.
 - **Conversation par reformulation** : la recherche ne connaît que la question qu'on lui donne, et « Et pour le lot 2 ? » ne contient pas le mot « caution ». Avant de chercher, le modèle réécrit donc la question pour qu'elle se comprenne seule, à partir des 3 derniers échanges. Cette version sert à la recherche et à la réponse, et l'interface l'affiche (« Compris comme : … »). L'historique sert seulement à comprendre la question, jamais de source : les faits viennent des passages retrouvés à chaque tour, cités et vérifiés. Si la reformulation échoue, la question précédente est ajoutée à la recherche. Le mode « Passages seuls » reste sans IA : chaque question y est prise telle quelle.
 - **Un morceau reste sur une page** : la citation de page est exacte.
 - **Recherche hybride** : les vecteurs comprennent les reformulations, les mots-clés retrouvent les termes exacts comme « caution provisoire ».

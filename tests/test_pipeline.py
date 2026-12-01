@@ -29,6 +29,9 @@ class HashEmbedder:
     def embed_documents(self, texts):
         return [self.embed_query(text) for text in texts]
 
+    def embed_queries(self, texts):
+        return [self.embed_query(text) for text in texts]
+
 
 PAGES = [
     "Article 1 : Objet\nLe présent appel d'offres porte sur la maintenance du parc informatique.",
@@ -108,7 +111,7 @@ needs_db = pytest.mark.skipif("TEST_DATABASE_URL" not in os.environ, reason="Pos
 def fresh_db():
     """Base de test vide, au schéma courant. Supprime TOUTES les tables de TEST_DATABASE_URL."""
     connection = connect(os.environ["TEST_DATABASE_URL"])
-    connection.execute("DROP TABLE IF EXISTS messages, conversations, chunks, documents, projects, schema_migrations")
+    connection.execute("DROP TABLE IF EXISTS fiches, messages, conversations, chunks, documents, projects, schema_migrations")
     connection.commit()
     init_schema(connection, DIM)
     return connection
@@ -149,7 +152,7 @@ def test_hybrid_search_reingest_and_project_isolation(sample_pdf):
 @needs_db
 def test_migration_moves_old_documents_into_a_project():
     with connect(os.environ["TEST_DATABASE_URL"]) as connection:
-        connection.execute("DROP TABLE IF EXISTS messages, conversations, chunks, documents, projects, schema_migrations")
+        connection.execute("DROP TABLE IF EXISTS fiches, messages, conversations, chunks, documents, projects, schema_migrations")
         # Schéma d'avant les projets, avec un document déjà indexé.
         connection.execute(_migration_1(DIM))
         connection.execute(
@@ -157,7 +160,7 @@ def test_migration_moves_old_documents_into_a_project():
         )
         connection.commit()
 
-        assert init_schema(connection, DIM) == [1, 2, 3]
+        assert init_schema(connection, DIM) == [1, 2, 3, 4]
         projects = list_projects(connection)
         assert [p["name"] for p in projects] == ["Documents importés"]
         assert projects[0]["document_count"] == 1
@@ -641,3 +644,96 @@ def test_web_conversation_follow_up_question(sample_pdf, tmp_path):
 
     assert client.delete(f"/api/conversations/{cid}").status_code == 200
     assert client.get(f"/api/conversations/{cid}").status_code == 404
+
+
+# --- Fiche de synthèse -------------------------------------------------------------
+
+import json as _json
+
+from plico.errors import AppError
+from plico.fiche import Fiche, build_fiche
+
+
+class FicheGenerator:
+    """Faux LLM : lit les sources numérotées du prompt et cite celles qui contiennent le texte."""
+
+    def __init__(self, caution="25 000 dirhams", raw=None):
+        self.caution, self.raw, self.calls = caution, raw, []
+
+    def generate(self, system, prompt, schema=None):
+        self.calls.append((prompt, schema))
+        if self.raw is not None:
+            return self.raw
+        blocks = re.findall(r'<source id="(\d+)"[^>]*>\n(.*?)\n</source>', prompt, re.S)
+
+        def cite(word):
+            return [int(n) for n, text in blocks if word in text]
+
+        return _json.dumps({
+            "objet": {"valeur": "maintenance du parc informatique", "sources": cite("Objet")},
+            "reference": {"valeur": "AO 12/2026", "sources": []},
+            "caution_provisoire": {"valeur": self.caution, "sources": cite("Caution")},
+            "date_limite": {"valeur": "15 décembre 2026 à 10 heures", "iso": "2026-12-15T10:00",
+                            "sources": cite("Date limite")},
+            # Date normalisée incohérente avec le texte : elle doit être écartée.
+            "ouverture_plis": {"valeur": "15 décembre 2026", "iso": "2026-12-16T10:00",
+                               "sources": cite("Date limite")},
+            "pieces_exigees": [{"texte": "Caution provisoire de 25 000 dirhams", "sources": cite("Caution")}],
+        })
+
+
+@needs_db
+def test_fiche_is_extracted_validated_and_verified(sample_pdf):
+    with fresh_db() as connection:
+        embedder = HashEmbedder()
+        project = create_project(connection, name="Fiche")
+        with pytest.raises(AppError, match="documents"):
+            build_fiche(connection, project["id"], embedder, FicheGenerator())  # projet vide
+        ingest_pdf(connection, sample_pdf, embedder, project["id"])
+
+        generator = FicheGenerator()
+        fiche = build_fiche(connection, project["id"], embedder, generator)
+        prompt, schema = generator.calls[0]
+        assert schema is Fiche  # le schéma est imposé au modèle
+        assert all(text.split("\n")[1] in prompt for text in PAGES)  # les 3 pages ont été retrouvées
+        fields = fiche["fields"]
+        assert fields["caution_provisoire"]["status"] == "ok"
+        assert fields["date_limite"]["status"] == "ok"
+        assert fields["date_limite"]["iso"] == "2026-12-15T10:00"
+        assert fields["ouverture_plis"]["iso"] is None  # 16 ≠ 15 : la date normalisée est rejetée
+        assert fields["reference"]["status"] == "uncited"
+        assert fields["objet"]["status"] == "cited"  # cité, mais rien de chiffré à vérifier
+        assert fields["estimation"] is None and fields["lots"] == []
+        assert fields["pieces_exigees"][0]["status"] == "ok"
+        assert len(fiche["sources"]) == 3
+
+        wrong = build_fiche(connection, project["id"], embedder, FicheGenerator("30 000 dirhams"))
+        assert wrong["fields"]["caution_provisoire"]["status"] == "warn"
+
+        with pytest.raises(AppError, match="mal formée") as error:
+            build_fiche(connection, project["id"], embedder, FicheGenerator(raw='{"objet": 42}'))
+        assert error.value.status == 502
+
+
+@needs_db
+def test_web_fiche_is_stored_and_marked_stale_when_documents_change(sample_pdf, tmp_path):
+    client, _ = web_client(tmp_path, FicheGenerator())
+    pid = client.post("/api/projects", json={"name": "Fiche web"}).json()["id"]
+    assert client.get(f"/api/projects/{pid}/fiche").json()["fiche"] is None
+    with sample_pdf.open("rb") as f:
+        client.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f, "application/pdf")})
+
+    created = client.post(f"/api/projects/{pid}/fiche")
+    assert created.status_code == 200, created.text
+    body = created.json()
+    assert body["labels"]["date_limite"] == "Date limite de dépôt"
+    assert body["fiche"]["fields"]["date_limite"]["iso"] == "2026-12-15T10:00"
+    assert body["fiche"]["stale"] is False
+
+    other = tmp_path / "avenant.pdf"
+    document = pymupdf.open()
+    document.new_page().insert_textbox(pymupdf.Rect(50, 50, 550, 300), "Avenant : report de la date.")
+    document.save(other)
+    with other.open("rb") as f:
+        client.post(f"/api/projects/{pid}/documents", files={"file": ("avenant.pdf", f, "application/pdf")})
+    assert client.get(f"/api/projects/{pid}/fiche").json()["fiche"]["stale"] is True
