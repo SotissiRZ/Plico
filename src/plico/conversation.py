@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 
 HISTORY_TURNS = 3  # échanges précédents transmis : assez pour le contexte, sans diluer
 ANSWER_EXCERPT_CHARS = 500  # le sujet d'une réponse suffit, pas tous ses détails
+WRITTEN_MODES = ("ask", "agent")  # réponses rédigées ; « search » n'est qu'une liste de passages
 
 CONDENSE_INSTRUCTION = """Tu reformules des questions, tu n'y réponds pas.
 On te donne l'historique d'une conversation sur un dossier d'appel d'offres, puis une nouvelle question.
@@ -34,11 +35,12 @@ Renvoie uniquement la question réécrite, sur une ligne, sans guillemets ni com
 
 
 def history_from_messages(messages: list[dict], turns: int = HISTORY_TURNS) -> list[tuple[str, str]]:
-    """(question, réponse) des derniers échanges rédigés ; les recherches brutes sont ignorées."""
+    """(question, réponse) des derniers échanges rédigés (réponse simple ou agent) ;
+    les recherches brutes sont ignorées."""
     pairs = []
     for question, answer in zip(messages, messages[1:]):
         payload = answer.get("payload") or {}
-        if question["role"] == "user" and answer["role"] == "assistant" and payload.get("mode") == "ask":
+        if question["role"] == "user" and answer["role"] == "assistant" and payload.get("mode") in WRITTEN_MODES:
             pairs.append((question["content"], answer["content"]))
     return pairs[-turns:]
 

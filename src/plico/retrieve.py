@@ -94,3 +94,19 @@ def project_passages(connection: psycopg.Connection, project_id: int) -> list[Se
         (project_id,),
     ).fetchall()
     return [SearchResult(*row) for row in rows]
+
+
+def page_passages(
+    connection: psycopg.Connection, project_id: int, document_id: int, page: int
+) -> list[SearchResult]:
+    """Tous les morceaux d'une page d'un document du projet, dans l'ordre du texte."""
+    rows = connection.execute(
+        """
+        SELECT d.filename, c.page, c.section, c.content, 1.0::float8, c.document_id
+        FROM chunks c JOIN documents d ON d.id = c.document_id
+        WHERE d.project_id = %s AND d.id = %s AND c.page = %s
+        ORDER BY c.chunk_index
+        """,
+        (project_id, document_id, page),
+    ).fetchall()
+    return [SearchResult(*row) for row in rows]

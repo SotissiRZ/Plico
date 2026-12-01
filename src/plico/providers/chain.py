@@ -1,18 +1,20 @@
 """Modèle principal + modèle de secours, quel que soit le fournisseur."""
 import logging
 import time
-from typing import Protocol
+from collections.abc import Callable
+from typing import Protocol, TypeVar
 
 from pydantic import BaseModel
 
 from plico.errors import ServiceUnavailable
-from plico.providers.base import TemporaryError
+from plico.providers.base import AssistantTurn, Message, TemporaryError, Tool
 from plico.retry import with_retry
 
 log = logging.getLogger(__name__)
 
 # Après une panne du modèle principal, on passe directement au secours pendant ce temps.
 SKIP_PRIMARY_SECONDS = 600
+T = TypeVar("T")
 
 
 class GenerationUnavailable(ServiceUnavailable):
@@ -29,6 +31,10 @@ class Model(Protocol):
     def context_tokens(self) -> int: ...
 
     def generate(self, system: str, prompt: str, schema: type[BaseModel] | None = None) -> str: ...
+
+    def chat(self, system: str, messages: list[Message], tools: list[Tool]) -> AssistantTurn:
+        """Un tour de conversation avec outils : le modèle répond ou demande des outils."""
+        ...
 
 
 class ModelChain:
@@ -52,6 +58,14 @@ class ModelChain:
         return " puis ".join(f"{m.provider}/{m.name}" for m in self.models)
 
     def generate(self, system: str, prompt: str, schema: type[BaseModel] | None = None) -> str:
+        return self._first_answer(lambda model: model.generate(system, prompt, schema))
+
+    def chat(self, system: str, messages: list[Message], tools: list[Tool]) -> AssistantTurn:
+        # Un agent peut changer de modèle en cours de route : la conversation est au format
+        # commun, et chaque adaptateur la traduit pour son modèle (voir AssistantTurn.raw).
+        return self._first_answer(lambda model: model.chat(system, messages, tools))
+
+    def _first_answer(self, call: Callable[[Model], T]) -> T:
         models = self.models
         if len(models) > 1 and time.monotonic() < self.skip_primary_until:
             models = models[1:]
@@ -59,9 +73,7 @@ class ModelChain:
         for position, model in enumerate(models):
             last = position == len(models) - 1
             try:
-                return with_retry(
-                    lambda: model.generate(system, prompt, schema), max_attempts=2 if last else 1
-                )
+                return with_retry(lambda: call(model), max_attempts=2 if last else 1)
             except TemporaryError as error:
                 last_error = error
                 if model is self.models[0] and len(self.models) > 1:

@@ -6,12 +6,17 @@ Points propres à Anthropic, gérés ici et nulle part ailleurs :
 - pas de `temperature` (refusée par les modèles récents) : le raisonnement est réglé par l'effort ;
 - refus de sécurité (`stop_reason == "refusal"`) : repli automatique côté serveur sur un autre
   modèle pour les modèles qui le permettent (paramètre `fallbacks`) ;
-- pas d'API d'embeddings : la recherche reste chez un autre fournisseur (EMBEDDING_PROVIDER).
+- pas d'API d'embeddings : la recherche reste chez un autre fournisseur (EMBEDDING_PROVIDER) ;
+- appel d'outils : blocs `tool_use` dans la réponse, blocs `tool_result` dans le message
+  suivant ; la réponse est renvoyée telle quelle (avec ses blocs de raisonnement signés).
 """
 import anthropic
 from pydantic import BaseModel
 
-from plico.providers.base import AuthError, QuotaError, RequestError, TemporaryError
+from plico.providers.base import (
+    AssistantTurn, AuthError, Message, QuotaError, RequestError, TemporaryError, Tool, ToolCall,
+    ToolResults, UserText,
+)
 
 PROVIDER = "anthropic"
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -58,12 +63,16 @@ def _call(function):
 
 def _text(message) -> str:
     """Texte de la réponse ; les blocs de raisonnement (thinking) sont ignorés."""
+    _check_refusal(message)
+    return "".join(block.text for block in message.content if block.type == "text").strip()
+
+
+def _check_refusal(message) -> None:
     if message.stop_reason == "refusal":
         details = getattr(message, "stop_details", None)
         category = getattr(details, "category", None) if details else None
         raise RequestError(
             "le modèle a refusé de répondre" + (f" (catégorie : {category})" if category else ""), PROVIDER)
-    return "".join(block.text for block in message.content if block.type == "text").strip()
 
 
 class AnthropicModel:
@@ -105,11 +114,39 @@ class AnthropicModel:
                 model=self.name, max_tokens=MAX_TOKENS, system=system, messages=messages,
                 output_format=schema))
             return _text(message)
+        return _text(self._create(system, messages))
+
+    def chat(self, system: str, messages: list[Message], tools: list[Tool]) -> AssistantTurn:
+        message = self._create(system, [self._message(m) for m in messages], tools=[
+            {"name": t.name, "description": t.description, "input_schema": t.parameters} for t in tools])
+        _check_refusal(message)
+        text = "".join(block.text for block in message.content if block.type == "text").strip()
+        calls = [ToolCall(block.id, block.name, dict(block.input or {}))
+                 for block in message.content if block.type == "tool_use"]
+        return AssistantTurn(text, calls, self.name, raw=message.content)
+
+    def _create(self, system: str, messages: list, **extra):
         request = {"model": self.name, "max_tokens": MAX_TOKENS, "system": system,
-                   "messages": messages, "output_config": {"effort": EFFORT}}
+                   "messages": messages, "output_config": {"effort": EFFORT}, **extra}
         if self.name in REFUSAL_FALLBACK_MODELS:
-            message = _call(lambda: self.client.beta.messages.create(
+            return _call(lambda: self.client.beta.messages.create(
                 **request, betas=[REFUSAL_FALLBACK_BETA], fallbacks="default"))
-        else:
-            message = _call(lambda: self.client.messages.create(**request))
-        return _text(message)
+        return _call(lambda: self.client.messages.create(**request))
+
+    def _message(self, message: Message) -> dict:
+        """Format commun -> message Anthropic."""
+        if isinstance(message, UserText):
+            return {"role": "user", "content": message.text}
+        if isinstance(message, ToolResults):
+            # Tous les résultats d'un tour dans UN message : le modèle continue d'appeler
+            # plusieurs outils à la fois (les séparer l'en dissuaderait).
+            return {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": r.call_id, "content": r.content, "is_error": r.is_error}
+                for r in message.results]}
+        if message.raw is not None and message.model == self.name:
+            # Réponse renvoyée à l'identique : blocs de raisonnement signés compris.
+            return {"role": "assistant", "content": message.raw}
+        content: list[dict] = [{"type": "text", "text": message.text}] if message.text else []
+        content += [{"type": "tool_use", "id": c.id, "name": c.name, "input": c.arguments}
+                    for c in message.tool_calls]
+        return {"role": "assistant", "content": content or message.text}

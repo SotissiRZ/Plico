@@ -2,7 +2,8 @@
 OpenRouter, Ollama ou LM Studio en local…
 
 Ces services exposent les mêmes routes (/chat/completions, /embeddings) : un seul adaptateur,
-écrit avec httpx, sans SDK propre à un fournisseur.
+écrit avec httpx, sans SDK propre à un fournisseur. Appel d'outils : champ « tools » de la
+requête, « tool_calls » dans la réponse, messages de rôle « tool » pour les résultats.
 """
 import json
 
@@ -10,13 +11,19 @@ import httpx
 from pydantic import BaseModel
 
 from plico.embeddings import normalize
-from plico.providers.base import AuthError, QuotaError, RequestError, TemporaryError
+from plico.providers.base import (
+    AssistantTurn, AuthError, Message, QuotaError, RequestError, TemporaryError, Tool, ToolCall,
+    ToolResults, UserText,
+)
 from plico.retry import with_retry
 
 DEFAULT_CONTEXT_TOKENS = 128_000
 REQUEST_TIMEOUT_SECONDS = 60
 STRUCTURED_TIMEOUT_SECONDS = 180
 EMBED_BATCH_SIZE = 50
+# Champs d'un message de l'assistant à lui renvoyer tels quels (raisonnement compris : DeepSeek
+# le réclame pendant un enchaînement d'outils) ; les autres sont propres à la réponse.
+REPLAYED_FIELDS = ("role", "content", "tool_calls", "reasoning_content", "reasoning_details")
 
 
 class OpenAICompatClient:
@@ -71,24 +78,78 @@ class OpenAICompatModel:
             body["response_format"] = {"type": "json_schema", "json_schema": {
                 "name": schema.__name__, "schema": schema.model_json_schema()}}
         timeout = STRUCTURED_TIMEOUT_SECONDS if schema is not None else REQUEST_TIMEOUT_SECONDS
-        # Tous les services n'acceptent pas toutes les options : on s'adapte au refus, une fois chacune.
+
+        def degrade(text: str) -> bool:
+            if schema is not None and body["response_format"]["type"] == "json_schema":
+                # Schéma strict non pris en charge : JSON simple, schéma donné dans les consignes.
+                body["response_format"] = {"type": "json_object"}
+                body["messages"][0]["content"] = (
+                    f"{system}\n\nRéponds uniquement par un objet JSON conforme à ce schéma :\n"
+                    f"{json.dumps(schema.model_json_schema(), ensure_ascii=False)}")
+                return True
+            return False
+
+        message = self._complete(body, timeout, degrade)
+        return (message.get("content") or "").strip()
+
+    def chat(self, system: str, messages: list[Message], tools: list[Tool]) -> AssistantTurn:
+        body = {
+            "model": self.name,
+            "messages": [{"role": "system", "content": system}]
+                        + [m for message in messages for m in self._messages(message)],
+            "tools": [{"type": "function", "function": {
+                "name": t.name, "description": t.description, "parameters": t.parameters}} for t in tools],
+            "temperature": 0.1,
+        }
+        message = self._complete(body, REQUEST_TIMEOUT_SECONDS)
+        calls = []
+        for position, call in enumerate(message.get("tool_calls") or []):
+            function = call.get("function") or {}
+            arguments, invalid = function.get("arguments") or "{}", ""
+            try:  # les arguments arrivent en texte JSON, parfois mal formé
+                arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
+                if not isinstance(arguments, dict):
+                    raise ValueError
+            except ValueError:
+                arguments, invalid = {}, str(function.get("arguments"))[:200]
+            calls.append(ToolCall(call.get("id") or f"appel-{position}", function.get("name", ""),
+                                  arguments, invalid))
+        raw = {key: message[key] for key in REPLAYED_FIELDS if key in message}
+        return AssistantTurn((message.get("content") or "").strip(), calls, self.name, raw=raw)
+
+    def _complete(self, body: dict, timeout: float, degrade=lambda _text: False) -> dict:
+        """POST /chat/completions -> message de la réponse.
+
+        Tous les services n'acceptent pas toutes les options : on s'adapte au refus, une fois
+        chacune (`degrade` propose un repli propre à la requête)."""
         for _ in range(3):
             try:
                 data = self.client.post("chat/completions", body, timeout)
-                return (data["choices"][0]["message"].get("content") or "").strip()
+                return data["choices"][0]["message"]
             except RequestError as error:
                 text = str(error).lower()
                 if "temperature" in text and "temperature" in body:
                     body.pop("temperature")  # certains modèles de raisonnement l'interdisent
-                elif schema is not None and body["response_format"]["type"] == "json_schema":
-                    # Schéma strict non pris en charge : JSON simple, schéma donné dans les consignes.
-                    body["response_format"] = {"type": "json_object"}
-                    body["messages"][0]["content"] = (
-                        f"{system}\n\nRéponds uniquement par un objet JSON conforme à ce schéma :\n"
-                        f"{json.dumps(schema.model_json_schema(), ensure_ascii=False)}")
-                else:
+                elif not degrade(text):
                     raise
         raise RequestError("requête refusée par le service", self.provider)
+
+    def _messages(self, message: Message) -> list[dict]:
+        """Format commun -> messages OpenAI (un résultat d'outil = un message « tool »)."""
+        if isinstance(message, UserText):
+            return [{"role": "user", "content": message.text}]
+        if isinstance(message, ToolResults):
+            return [{"role": "tool", "tool_call_id": r.call_id,
+                     "content": f"Erreur : {r.content}" if r.is_error else r.content} for r in message.results]
+        if message.raw and message.model == self.name:
+            return [{**message.raw, "role": "assistant"}]
+        replay: dict = {"role": "assistant", "content": message.text or None}
+        if message.tool_calls:
+            replay["tool_calls"] = [
+                {"id": c.id, "type": "function",
+                 "function": {"name": c.name, "arguments": json.dumps(c.arguments, ensure_ascii=False)}}
+                for c in message.tool_calls]
+        return [replay]
 
 
 class OpenAICompatEmbedder:

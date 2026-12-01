@@ -1,7 +1,9 @@
 import argparse
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
+from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import answer_question
 from plico.config import load_settings
 from plico.conversation import HISTORY_TURNS, answer_in_conversation
@@ -12,8 +14,8 @@ from plico.errors import AppError, explain
 from plico.fiche import build_fiche, fiche_as_text
 from plico.ingest import ingest_pdf, reindex
 from plico.providers import make_embedder, make_generator
-from plico.retrieve import hybrid_search
-from plico.verify import STATUS_LABELS
+from plico.retrieve import SearchResult, hybrid_search
+from plico.verify import STATUS_LABELS, Check
 
 
 def pdf_paths(inputs: list[str]) -> list[Path]:
@@ -41,9 +43,31 @@ def print_answer(answer) -> None:
             print(f"  ⚠ « {check.text} » : {STATUS_LABELS[check.status]}{where}")
 
 
-def chat_loop(connection, embedder, generator, project_id: int, k: int) -> None:
+def agent_answer(connection, embedder, generator, project_id: int, question: str,
+                 history: list[tuple[str, str]], document_id: int | None = None):
+    """L'agent répond ; chaque étape s'affiche dès qu'elle commence, puis son résultat."""
+    toolbox = ProjectToolbox(connection, project_id, embedder, document_id)
+    system = system_instruction(get_project(connection, project_id), toolbox.documents)
+    for event in run_agent(question, history, generator, toolbox, system):
+        if event["type"] == "note":
+            print(f"  … {event['text']}")
+        elif event["type"] == "step" and event["status"] == "running":
+            print(f"  → {event['label']}", end="", flush=True)
+        elif event["type"] == "step":
+            mark = "✕" if event["status"] == "error" else "✓"
+            print(f"  {mark} {event['summary']} ({event['seconds']:.1f} s)")
+        elif event["type"] == "answer":
+            return SimpleNamespace(
+                text=event["answer"], cited=event["cited"],
+                sources=[SearchResult(**source) for source in event["sources"]],
+                checks=[Check(**check) for check in event["checks"]])
+    raise RuntimeError("l'agent s'est arrêté sans réponse")
+
+
+def chat_loop(connection, embedder, generator, project_id: int, k: int, agent: bool = False) -> None:
     """Conversation dans le terminal ; l'historique reste en mémoire (non enregistré)."""
-    print("Conversation sur le projet. Ligne vide ou Ctrl+C pour quitter.")
+    print("Conversation sur le projet" + (" avec l'agent" if agent else "")
+          + ". Ligne vide ou Ctrl+C pour quitter.")
     history: list[tuple[str, str]] = []
     while True:
         try:
@@ -53,10 +77,15 @@ def chat_loop(connection, embedder, generator, project_id: int, k: int) -> None:
         if not question:
             return
         try:
-            standalone, answer = answer_in_conversation(
-                connection, question, history[-HISTORY_TURNS:], embedder, generator,
-                k, None, project_id,
-            )
+            if agent:  # l'agent lit l'historique lui-même : pas de reformulation préalable
+                standalone = question
+                answer = agent_answer(connection, embedder, generator, project_id, question,
+                                      history[-HISTORY_TURNS:])
+            else:
+                standalone, answer = answer_in_conversation(
+                    connection, question, history[-HISTORY_TURNS:], embedder, generator,
+                    k, None, project_id,
+                )
         except Exception as error:  # une erreur connue n'interrompt pas la conversation
             app_error = explain(error)
             if app_error is None:
@@ -106,9 +135,14 @@ def run() -> None:
     ask.add_argument("-k", type=int, default=8)
     ask.add_argument("--document-id", type=int)
     ask.add_argument("--project", type=int)
+    agent = commands.add_parser("agent", help="L'agent cherche dans le dossier, étape par étape, puis répond")
+    agent.add_argument("question")
+    agent.add_argument("--project", type=int, required=True)
+    agent.add_argument("--document-id", type=int)
     chat = commands.add_parser("chat", help="Conversation : enchaîne les questions sur un projet")
     chat.add_argument("--project", type=int, required=True)
     chat.add_argument("-k", type=int, default=8)
+    chat.add_argument("--agent", action="store_true", help="Réponses par l'agent (étapes affichées)")
     commands.add_parser("reindex", help="Refait l'index avec le modèle d'embeddings configuré")
     fiche = commands.add_parser("fiche", help="Génère la fiche de synthèse d'un projet")
     fiche.add_argument("--project", type=int, required=True)
@@ -195,9 +229,13 @@ def run() -> None:
                 connection, args.question, embedder, generator,
                 args.k, args.document_id, args.project,
             ))
+        elif args.command == "agent":
+            generator = build_generator()
+            print_answer(agent_answer(connection, embedder, generator, args.project, args.question,
+                                      [], args.document_id))
         elif args.command == "chat":
             generator = build_generator()
-            chat_loop(connection, embedder, generator, args.project, args.k)
+            chat_loop(connection, embedder, generator, args.project, args.k, args.agent)
         elif args.command == "fiche":
             generator = build_generator()
             built = build_fiche(connection, args.project, embedder, generator)

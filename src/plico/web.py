@@ -1,4 +1,5 @@
-"""Interface web locale : projets, documents, recherche et questions."""
+"""Interface web locale : projets, documents, recherche, questions et agent."""
+import json
 import logging
 import shutil
 import tempfile
@@ -12,10 +13,11 @@ from typing import Literal
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from plico import db as store
+from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import Generator
 from plico.conversation import answer_in_conversation, history_from_messages
 from plico.config import Settings, load_settings
@@ -93,6 +95,19 @@ class SearchRequest(BaseModel):
     conversation_id: int | None = None  # absent : une nouvelle conversation est créée
 
 
+def _unexpected(error: Exception) -> str:
+    """Un bug : le détail technique va dans le journal, l'utilisateur reçoit une référence
+    pour le retrouver, jamais une trace interne (chemins, SQL…)."""
+    reference = uuid.uuid4().hex[:8]
+    log.error("Erreur inattendue [%s]", reference, exc_info=error)
+    return (f"Erreur inattendue du serveur (référence {reference}). "
+            "Réessaie ; si elle persiste, le détail est dans le journal du serveur.")
+
+
+def _ndjson(event: dict) -> str:
+    return json.dumps(event, ensure_ascii=False, default=str) + "\n"
+
+
 def create_app(
     settings: Settings | None = None,
     embedder: Embedder | None = None,
@@ -165,15 +180,7 @@ def create_app(
 
     @app.exception_handler(Exception)
     def unexpected_error(_request: Request, error: Exception) -> JSONResponse:
-        # Un bug : le détail technique va dans le journal, l'utilisateur reçoit une
-        # référence pour le retrouver, jamais une trace interne (chemins, SQL…).
-        reference = uuid.uuid4().hex[:8]
-        log.error("Erreur inattendue [%s]", reference, exc_info=error)
-        return JSONResponse(
-            {"detail": f"Erreur inattendue du serveur (référence {reference}). "
-                       "Réessaie ; si elle persiste, le détail est dans le journal du serveur."},
-            500,
-        )
+        return JSONResponse({"detail": _unexpected(error)}, 500)
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
@@ -324,6 +331,46 @@ def create_app(
             "sources": [asdict(s) for s in answer.sources],
         }
         return reply(project, request, payload, answer.text, connection)
+
+    @app.post("/api/projects/{project_id}/agent")
+    def agent(
+        request: SearchRequest,
+        project=Depends(project_or_404),
+        connection=Depends(db),
+        embedder=Depends(checked_embedder),
+        generator=Depends(get_generator),
+    ) -> StreamingResponse:
+        """L'agent mène sa recherche ; chaque étape est envoyée dès qu'elle commence et finit.
+
+        Réponse en flux (une ligne JSON par événement : step, note, puis answer ou error) :
+        l'écran montre ce que fait l'agent au lieu d'une attente muette de 10 à 30 s.
+        """
+        history = history_from_messages(conversation_messages(project, request.conversation_id, connection))
+
+        def events() -> Iterator[str]:
+            # Le flux part après la fin de la requête : il a sa propre connexion à la base.
+            try:
+                with store.connect(settings.database_url) as stream_connection:
+                    toolbox = ProjectToolbox(stream_connection, project["id"], embedder,
+                                             request.document_id, min(request.k, 12))
+                    system = system_instruction(project, toolbox.documents)
+                    for event in run_agent(request.query, history, generator, toolbox, system):
+                        if event["type"] == "answer":
+                            payload = {key: value for key, value in event.items() if key != "type"}
+                            # Enregistrée seulement une fois la réponse obtenue, comme pour /ask.
+                            conversation_id = store.save_exchange(
+                                stream_connection, project["id"], request.conversation_id,
+                                request.query, payload["answer"], payload)
+                            event = {"type": "answer", "conversation_id": conversation_id, **payload}
+                        yield _ndjson(event)
+            except Exception as error:  # le statut HTTP est déjà parti : l'erreur devient un événement
+                app_error = explain(error)
+                if app_error is not None:
+                    log.warning("%s : %s", type(error).__name__, error)
+                yield _ndjson({"type": "error", "detail": str(app_error) if app_error else _unexpected(error)})
+
+        return StreamingResponse(events(), media_type="application/x-ndjson",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     # --- Fiche de synthèse ---------------------------------------------------------
 

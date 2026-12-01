@@ -172,6 +172,19 @@
   .bubble { align-self: flex-end; max-width: 80%; background: var(--accent); color: #fff; padding: 9px 14px;
             border-radius: 14px 14px 4px 14px; white-space: pre-wrap; }
   .understood { font-size: 12.5px; color: var(--muted); font-style: italic; }
+  /* Étapes de l'agent : en direct pendant l'analyse, puis repliées au-dessus de la réponse. */
+  .agent-steps { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 5px;
+                 font-size: 13.5px; }
+  .agent-steps li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .agent-steps .icon { width: 16px; flex: none; text-align: center; color: var(--ok); }
+  .agent-steps .error .icon { color: var(--danger); }
+  .agent-steps .result { color: var(--muted); font-size: 12.5px; }
+  .agent-steps .note { color: var(--muted); font-style: italic; }
+  .agent-steps .spinner { width: 11px; height: 11px; margin: 0; }
+  details.agent-box { font-size: 13px; }
+  details.agent-box > summary { margin: 0; color: var(--muted); }
+  details.agent-box > summary:hover { color: var(--accent); }
+  details.agent-box .agent-steps { margin-bottom: 4px; }
   /* Pied de réponse : une seule ligne (sources à gauche, vérification à droite). */
   details.sources { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
   details.sources > summary { list-style: none; display: flex; align-items: center; gap: 10px; margin: 0;
@@ -380,7 +393,7 @@ const EXAMPLES_PRIVE = {
 };
 const examplesFor = (project) => (project.market_type === "prive" ? EXAMPLES_PRIVE : EXAMPLES)[project.role];
 
-const state = {meta: null, projects: [], project: null, documents: [], tab: "questions", mode: "ask",
+const state = {meta: null, projects: [], project: null, documents: [], tab: "questions", mode: "agent",
                docFilter: null, uploading: 0,
                // Conversation ouverte : undefined = pas encore choisie, null = nouvelle.
                conversationId: undefined, conversations: [], messages: [],
@@ -405,6 +418,42 @@ async function api(path, options = {}) {
     throw new Error(detail || `Erreur inattendue du serveur (code ${response.status}).`);
   }
   return body;
+}
+
+// Réponse en flux (agent) : une ligne JSON par événement. `onEvent` reçoit les étapes au fil
+// de l'eau ; la fonction renvoie l'événement final « answer », ou lève l'erreur reçue.
+async function streamApi(path, json, onEvent) {
+  let response;
+  try {
+    response = await fetch(path, {method: "POST", body: JSON.stringify(json),
+                                  headers: {"Content-Type": "application/json"}});
+  } catch {
+    throw new Error("Le serveur ne répond pas : vérifie qu'il est lancé (python -m plico serve).");
+  }
+  if (!response.ok) {  // refus avant le début du flux (projet introuvable, clé manquante…)
+    const body = await response.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : `Erreur inattendue du serveur (code ${response.status}).`);
+  }
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  let buffer = "", answer = null;
+  for (;;) {
+    let chunk;
+    try { chunk = await reader.read(); }
+    catch { throw new Error("La connexion au serveur a été coupée pendant l'analyse."); }
+    buffer += decoder.decode(chunk.value || new Uint8Array(), {stream: !chunk.done});
+    let end;
+    while ((end = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, end).trim();
+      buffer = buffer.slice(end + 1);
+      if (!line) continue;
+      const event = JSON.parse(line);
+      if (event.type === "error") throw new Error(event.detail);
+      if (event.type === "answer") answer = event; else onEvent(event);
+    }
+    if (chunk.done) break;
+  }
+  if (!answer) throw new Error("L'analyse s'est interrompue avant la réponse.");
+  return answer;
 }
 
 // Erreur d'une action ponctuelle (supprimer, enregistrer…) : notification qui disparaît seule.
@@ -1003,8 +1052,10 @@ function renderQuestions() {
       </div>
       <div class="options">
         <div class="seg" role="group" aria-label="Mode">
+          <button type="button" data-mode="agent" class="${state.mode === "agent" ? "on" : ""}"
+            title="L'IA mène sa propre recherche (plusieurs recherches, lecture de pages, calculs) et montre chaque étape">Agent</button>
           <button type="button" data-mode="ask" class="${state.mode === "ask" ? "on" : ""}"
-            title="L'IA rédige une réponse sourcée et tient compte de la conversation">Réponse rédigée</button>
+            title="Une seule recherche, puis une réponse sourcée : plus rapide">Réponse rapide</button>
           <button type="button" data-mode="search" class="${state.mode === "search" ? "on" : ""}"
             title="Recherche sans IA : chaque question est prise telle quelle">Passages seuls</button>
         </div>
@@ -1091,8 +1142,9 @@ function renderThread() {
   const thread = $("#thread");
   if (!state.messages.length) {
     thread.innerHTML = `<div class="panel">
-      <p style="margin-top:0">Pose une question sur le dossier. L'assistant garde le fil de la conversation :
-      tu peux enchaîner avec « et pour le lot 2 ? » ou « détaille le deuxième point ».</p>
+      <p style="margin-top:0">Pose une question sur le dossier. En mode <b>Agent</b>, l'assistant mène lui-même
+      ses recherches (plusieurs si besoin, lecture de pages, calculs) et montre chaque étape. Il garde le fil
+      de la conversation : tu peux enchaîner avec « et pour le lot 2 ? » ou « détaille le deuxième point ».</p>
       <div class="examples">${examplesFor(state.project).map((q) =>
         `<button type="button">${esc(q)}</button>`).join("")}</div></div>`;
     thread.querySelectorAll(".examples button").forEach((b) => b.addEventListener("click", () => send(b.textContent)));
@@ -1112,7 +1164,27 @@ function renderThread() {
 function replyHtml(question, r, open) {
   const understood = r.standalone && r.standalone !== question
     ? `<div class="understood">Compris comme : « ${esc(r.standalone)} »</div>` : "";
+  if (r.mode === "agent") return renderAgentSteps(r.steps || []) + renderAsk(r);
   return understood + (r.mode === "search" ? renderSearch(r, open) : renderAsk(r));
+}
+
+// --- Étapes de l'agent ---------------------------------------------------------
+function stepItem(s) {
+  if (s.type === "note") return `<li class="note"><span class="icon">…</span>${esc(s.text)}</li>`;
+  const icon = s.status === "running" ? `<span class="spinner"></span>` : s.status === "error" ? "✕" : "✓";
+  return `<li class="${s.status}"><span class="icon">${icon}</span><span>${esc(s.label)}</span>`
+    + (s.summary ? `<span class="result">${esc(s.summary)}</span>` : "") + `</li>`;
+}
+
+function renderAgentSteps(steps) {
+  if (!steps.length) return `<div class="understood">Réponse donnée sans consulter le dossier.</div>`;
+  const count = (tool) => steps.filter((s) => s.tool === tool).length;
+  const plural = (n, one, many) => n ? `${n} ${n > 1 ? many : one}` : "";
+  const parts = [plural(count("rechercher"), "recherche", "recherches"), plural(count("lire_page"), "page lue", "pages lues"),
+                 plural(count("consulter_fiche"), "lecture de la fiche", "lectures de la fiche"),
+                 plural(count("calculer") + count("compter_jours"), "calcul", "calculs")].filter(Boolean);
+  return `<details class="agent-box"><summary>Démarche de l'agent : ${parts.join(" · ") || `${steps.length} étapes`}</summary>
+    <ol class="agent-steps">${steps.map(stepItem).join("")}</ol></details>`;
 }
 
 async function send(text) {
@@ -1128,9 +1200,20 @@ async function send(text) {
   const turn = document.createElement("section");
   turn.className = "turn";
   turn.innerHTML = `<div class="bubble">${esc(query)}</div><div class="panel pending"><span class="spinner"></span>`
-    + (mode === "search" ? "Recherche…"
+    + (mode === "search" ? "Recherche…" : mode === "agent" ? "L'agent analyse le dossier…"
       : state.conversationId ? "Lecture du fil, recherche et rédaction…" : "Recherche des passages et rédaction…")
-    + ` <span class="elapsed muted"></span></div>`;
+    + ` <span class="elapsed muted"></span>`
+    + (mode === "agent" ? `<ol class="agent-steps live"></ol>` : "") + `</div>`;
+  // Étapes en direct : chaque outil apparaît quand il démarre, coché quand il a fini.
+  const live = [], positions = {};  // positions : numéro d'étape -> place dans la liste affichée
+  const onEvent = (event) => {
+    if (event.type === "step" && event.index in positions) live[positions[event.index]] = event;
+    else if (event.type === "step") positions[event.index] = live.push(event) - 1;
+    else if (event.type === "note" && event.text) live.push(event);
+    else return;
+    const list = turn.querySelector(".agent-steps.live");
+    if (list) list.innerHTML = live.map(stepItem).join("");
+  };
   $("#thread").append(turn);
   turn.scrollIntoView({behavior: "smooth", block: "start"});
   const started = Date.now();
@@ -1139,10 +1222,10 @@ async function send(text) {
     if (el) el.textContent = `${Math.round((Date.now() - started) / 1000)} s`;
   }, 1000);
   try {
-    const r = await api(`/api/projects/${projectId}/${mode}`, {
-      method: "POST",
-      json: {query, k: Number($("#k").value), document_id: state.docFilter, conversation_id: state.conversationId},
-    });
+    const body = {query, k: Number($("#k").value), document_id: state.docFilter, conversation_id: state.conversationId};
+    const r = mode === "agent"
+      ? await streamApi(`/api/projects/${projectId}/agent`, body, onEvent)
+      : await api(`/api/projects/${projectId}/${mode}`, {method: "POST", json: body});
     if (state.project?.id !== projectId) return;
     state.conversationId = r.conversation_id;
     state.messages.push({role: "user", content: query}, {role: "assistant", content: r.answer || "", payload: r});
@@ -1166,7 +1249,7 @@ function sourceCard(s, number, cited) {
   return `<article class="source" data-card="${number}">
     <div class="head">
       <span class="num">[${number}]</span>
-      <span class="where">${esc(s.filename)}, page ${s.page}</span>
+      <span class="where">${esc(s.filename)}${s.page ? `, page ${s.page}` : ""}</span>
       ${s.section ? `<span class="section">${esc(s.section)}</span>` : ""}
       <span class="score">${cited ? "citée · " : ""}score ${s.score.toFixed(4)}</span>
     </div>

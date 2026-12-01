@@ -1,6 +1,9 @@
 """Adaptateur Google Gemini : génération et embeddings.
 
 Tout ce qui est propre à Gemini (SDK google-genai, format des erreurs, réglages) reste ici.
+Appel d'outils : « function_call » dans la réponse, « function_response » au tour suivant.
+Gemini 3 signe son raisonnement (thought_signature) et refuse un appel d'outil renvoyé sans
+sa signature : la réponse est donc renvoyée telle quelle au même modèle.
 """
 import httpx
 from google import genai
@@ -9,7 +12,10 @@ from google.genai import types
 from pydantic import BaseModel
 
 from plico.embeddings import normalize
-from plico.providers.base import AuthError, QuotaError, RequestError, TemporaryError
+from plico.providers.base import (
+    AssistantTurn, AuthError, Message, QuotaError, RequestError, TemporaryError, Tool, ToolCall,
+    ToolResults, UserText,
+)
 from plico.retry import with_retry
 
 try:  # le SDK google-genai 3.x passe par httpx2, les versions précédentes par httpx
@@ -25,6 +31,9 @@ PROVIDER = "gemini"
 DEFAULT_CONTEXT_TOKENS = 128_000
 REQUEST_TIMEOUT_SECONDS = 25  # une réponse prend quelques secondes ; au-delà, surcharge
 STRUCTURED_TIMEOUT_SECONDS = 180  # une fiche en lecture intégrale peut lire tout un dossier
+CHAT_TIMEOUT_SECONDS = 60  # un tour d'agent relit les passages déjà retrouvés
+# Signature de remplacement prévue par Google pour un historique venu d'un autre modèle.
+FOREIGN_SIGNATURE = b"skip_thought_signature_validator"
 EMBED_BATCH_SIZE = 50
 
 
@@ -108,6 +117,49 @@ class GeminiModel:
         response = _call(lambda: self.client.models.generate_content(
             model=self.name, contents=prompt, config=config))
         return (response.text or "").strip()
+
+    def chat(self, system: str, messages: list[Message], tools: list[Tool]) -> AssistantTurn:
+        config = types.GenerateContentConfig(
+            system_instruction=system,
+            temperature=0.1,
+            thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
+            tools=[types.Tool(function_declarations=[
+                types.FunctionDeclaration(name=t.name, description=t.description,
+                                          parameters_json_schema=t.parameters) for t in tools])],
+            # Le SDK sait exécuter lui-même des fonctions Python : désactivé, c'est l'agent
+            # de Plico qui exécute les outils (et montre chaque étape).
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            http_options=types.HttpOptions(timeout=CHAT_TIMEOUT_SECONDS * 1000),
+        )
+        contents = [self._content(m) for m in messages]
+        response = _call(lambda: self.client.models.generate_content(
+            model=self.name, contents=contents, config=config))
+        content = response.candidates[0].content if response.candidates else None
+        parts = (content.parts if content else None) or []
+        text = "".join(p.text for p in parts if p.text and not p.thought).strip()
+        calls = [ToolCall(p.function_call.id or f"appel-{i}", p.function_call.name, dict(p.function_call.args or {}))
+                 for i, p in enumerate(parts) if p.function_call]
+        return AssistantTurn(text, calls, self.name, raw=content)
+
+    def _content(self, message: Message) -> types.Content:
+        """Format commun -> contenu Gemini."""
+        if isinstance(message, UserText):
+            return types.Content(role="user", parts=[types.Part(text=message.text)])
+        if isinstance(message, ToolResults):
+            return types.Content(role="user", parts=[
+                types.Part(function_response=types.FunctionResponse(
+                    id=r.call_id, name=r.name,
+                    response={"error": r.content} if r.is_error else {"result": r.content}))
+                for r in message.results])
+        if isinstance(message.raw, types.Content) and message.model == self.name:
+            return message.raw  # avec ses signatures de raisonnement
+        parts = [types.Part(text=message.text)] if message.text else []
+        for position, call in enumerate(message.tool_calls):
+            parts.append(types.Part(
+                function_call=types.FunctionCall(id=call.id, name=call.name, args=call.arguments),
+                # Seul le premier appel d'un tour porte une signature.
+                thought_signature=FOREIGN_SIGNATURE if position == 0 else None))
+        return types.Content(role="model", parts=parts)
 
 
 class GeminiEmbedder:

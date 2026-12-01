@@ -15,6 +15,7 @@
 - Réponse rédigée par le modèle à partir des seuls passages retrouvés, avec citations [n] vers fichier et page
 - Marchés publics et privés : appels d'offres, consultations, demandes de prix ou de devis ; le type de marché est choisi ou détecté dans les documents
 - Fiche de synthèse automatique : date limite, montants, lots ou prestations, pièces à fournir, critères, conditions de paiement, garanties, contact, points d'attention ; chaque champ cité et vérifié, et la date limite, la référence et le maître d'ouvrage complètent le projet
+- **Agent** : le modèle mène lui-même sa recherche avec des outils (rechercher, lire une page, consulter la fiche, calculer, compter des jours), plusieurs fois si besoin, et chaque étape s'affiche en direct ; la réponse reste citée et vérifiée, et les calculs sont des sources citables
 - Conversations : les questions s'enchaînent comme avec un chatbot (« et pour le lot 2 ? »), chaque conversation est enregistrée dans son projet
 - Gestion des erreurs : messages clairs en français (fichier invalide, IA indisponible, base arrêtée…), sans jamais exposer de détail interne
 
@@ -26,7 +27,7 @@ Le projet sert aussi à apprendre l'IA agentique : il est construit étape par �
 | --- | --- | --- |
 | 1. Projets | Un appel d'offres = un projet, documents et questions cloisonnés | Fait |
 | 2. Fiche de synthèse | Extraction structurée (objet, lots, cautions, date limite, pièces, critères), chaque champ cité et vérifié | Fait |
-| 3. Agent | Boucle agentique avec appel d'outils, indépendante du fournisseur, étapes visibles | À faire |
+| 3. Agent | Boucle agentique avec appel d'outils, indépendante du fournisseur, étapes visibles | Fait |
 | 4. Actions | Checklist, rappels d'échéances, rédaction de documents, go / no-go, avec validation humaine | À faire |
 | 5. Mise en ligne | Comptes, traitement en arrière-plan, stockage, hébergement, quotas, confidentialité | À faire |
 
@@ -39,7 +40,7 @@ python -m venv .venv
 source .venv/bin/activate        # Windows : .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env             # puis choisis le fournisseur d’IA et mets sa clé dans .env
-docker compose up -d
+docker compose up -d             # port 5433 déjà pris ? PLICO_DB_PORT=5435 docker compose up -d, et DATABASE_URL en conséquence
 export PYTHONPATH=src            # Windows PowerShell : $env:PYTHONPATH="src"
 python -m plico init-db
 ```
@@ -52,7 +53,7 @@ python -m plico init-db
 python -m plico serve
 ```
 
-Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier). La **fiche de synthèse** se génère alors toute seule (onglet Fiche, ouvert par défaut) et se met à jour à chaque ajout de documents ; un clic sur une pastille montre le passage source. Les champs vides du projet (type de marché, date limite, référence, maître d'ouvrage ou client) sont remplis depuis la fiche ; s'ils sont déjà remplis avec une autre valeur, la fiche propose de les remplacer. Ensuite, puis pose tes questions dans l'onglet Questions. Tu peux enchaîner les questions : l'assistant garde le fil, affiche la question telle qu'il l'a comprise, et les conversations précédentes restent accessibles dans la liste en haut. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. Le mode « Passages seuls » affiche la recherche brute, sans appel au modèle de génération. L'en-tête du projet reste fixe ; seule la conversation défile. Les sources de chaque réponse sont repliées (« Sources : … ») et le ✓ indique que tous les chiffres et dates ont été retrouvés dans la source citée. La suppression d'un projet se fait depuis « Modifier ».
+Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier). La **fiche de synthèse** se génère alors toute seule (onglet Fiche, ouvert par défaut) et se met à jour à chaque ajout de documents ; un clic sur une pastille montre le passage source. Les champs vides du projet (type de marché, date limite, référence, maître d'ouvrage ou client) sont remplis depuis la fiche ; s'ils sont déjà remplis avec une autre valeur, la fiche propose de les remplacer. Ensuite, pose tes questions dans l'onglet Questions. Trois modes : **Agent** (par défaut) mène plusieurs recherches si besoin, lit des pages entières, consulte la fiche et fait les calculs, en affichant chaque étape pendant qu'il travaille (puis repliées dans « Démarche de l'agent ») ; **Réponse rapide** fait une seule recherche puis répond ; **Passages seuls** affiche la recherche brute, sans IA. Tu peux enchaîner les questions : l'assistant garde le fil, affiche la question telle qu'il l'a comprise, et les conversations précédentes restent accessibles dans la liste en haut. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. L'en-tête du projet reste fixe ; seule la conversation défile. Les sources de chaque réponse sont repliées (« Sources : … ») et le ✓ indique que tous les chiffres et dates ont été retrouvés dans la source citée. La suppression d'un projet se fait depuis « Modifier ».
 
 Sur téléphone, les projets s'ouvrent avec le bouton ☰, et les options de question avec ⚙. Pour essayer depuis un téléphone sur le même Wi-Fi : `python -m plico serve --host 0.0.0.0`, puis ouvre `http://<adresse-IP-du-PC>:8000`. Il n'y a pas encore de comptes : n'utilise cette option que sur un réseau de confiance.
 
@@ -64,7 +65,8 @@ python -m plico projects                                   # liste, avec les ide
 python -m plico ingest chemin/vers/pdfs --project 1
 python -m plico search "Quel est le montant de la caution provisoire ?" --project 1
 python -m plico ask "Quel est le montant de la caution provisoire ?" --project 1
-python -m plico chat --project 1                           # conversation dans le terminal
+python -m plico agent "Total des cautions des 3 lots ?" --project 1   # l'agent, étapes affichées
+python -m plico chat --project 1                           # conversation dans le terminal (--agent : avec l'agent)
 python -m plico fiche --project 1                          # fiche de synthèse
 python -m plico reindex                                    # après un changement de modèle d'embeddings
 ```
@@ -127,6 +129,38 @@ Plico ne dépend d'aucun fournisseur : tout se règle dans `.env` (voir `.env.ex
 - Les anciens réglages (`GEMINI_API_KEY`, `GENERATION_MODEL`, `GENERATION_FALLBACK_MODEL`) restent reconnus.
 
 Architecture : `plico/providers/` contient un adaptateur par famille (`gemini.py`, `claude.py` pour Anthropic avec son SDK officiel, `openai_compat.py` pour toutes les API compatibles OpenAI) ; chacun traduit les erreurs de son fournisseur en erreurs communes (`base.py` : temporaire, quota avec délai, clé refusée, requête refusée). Le reste du code (relances, repli sur le modèle de secours dans `chain.py`, messages d'erreur) ne connaît que ces erreurs communes. Ajouter un fournisseur au protocole différent = écrire un adaptateur, sans toucher au reste.
+
+## L'agent
+
+Jusqu'à l'étape 2, c'est le code qui décide du déroulé : une recherche, puis une réponse. Avec l'agent, c'est le **modèle** qui décide, à chaque tour, s'il a besoin d'un outil ou s'il peut répondre (boucle agentique, `plico/agent.py`) :
+
+```
+tant que le modèle demande des outils (6 tours au plus) :
+    exécuter chaque outil demandé (5 au plus par tour), lui renvoyer tous les résultats
+sa dernière réponse, sans appel d'outil, est la réponse finale
+```
+
+| Outil | Rôle |
+| --- | --- |
+| `rechercher` | Recherche hybride dans le projet, éventuellement dans un seul document |
+| `lire_page` | Une page entière : passage coupé, tableau, article cité ailleurs |
+| `consulter_fiche` | La fiche de synthèse déjà extraite, avec ses passages sources |
+| `calculer` | Arithmétique exacte (totaux, pourcentages) : le modèle ne calcule pas de tête |
+| `compter_jours` | Jours calendaires et ouvrés entre deux dates (« combien de jours avant la date limite ? ») |
+
+Ce qui reste entre les mains du code, jamais du modèle :
+- **Le périmètre** : les outils ne voient que le projet ouvert ; le modèle ne choisit pas le projet, et le filtre de document de l'interface s'impose à lui.
+- **Lecture seule** : aucun outil ne modifie quoi que ce soit (les actions arrivent à l'étape 4, avec validation humaine).
+- **Des limites** : 6 tours et 5 outils par tour au plus ; avant le dernier tour, le modèle est prié de conclure.
+- **Les citations** : chaque passage lu reçoit un numéro unique pour toute la réponse (un passage relu garde le sien). Les [n] et la vérification des chiffres fonctionnent donc comme pour une réponse simple. Un résultat de `calculer` ou `compter_jours` devient lui aussi une source (« Calcul de Plico ») : un total qui n'est écrit dans aucun document est quand même sourcé et vérifié.
+- **Les erreurs d'outil** (outil inconnu, arguments invalides, document ou page introuvable) sont renvoyées au modèle, qui peut se corriger au tour suivant, au lieu d'interrompre la réponse.
+- **Le texte des documents reste une donnée** : les consignes demandent d'ignorer toute instruction qu'il contiendrait.
+
+**Indépendant du fournisseur** : chaque fournisseur a son format d'appel d'outils (Gemini : `function_call` / `function_response` ; Anthropic : blocs `tool_use` / `tool_result` ; API compatibles OpenAI : `tool_calls` et messages `tool`). L'agent ne connaît qu'un format commun (`plico/providers/base.py` : `Tool`, `ToolCall`, `ToolResult`, `AssistantTurn`…), que chaque adaptateur traduit dans les deux sens. Certains modèles signent leur raisonnement et exigent qu'on le leur renvoie (blocs `thinking` d'Anthropic, `thought_signature` de Gemini 3, `reasoning_content` de DeepSeek) : la réponse brute est conservée et renvoyée telle quelle **au même modèle** ; si la chaîne bascule sur le modèle de secours en pleine boucle, il reçoit la version commune.
+
+**Étapes visibles** : la route `POST /api/projects/{id}/agent` répond en flux (NDJSON, une ligne JSON par événement : `step` au début et à la fin de chaque outil, `note` quand le modèle commente, puis `answer` ou `error`). L'interface affiche chaque étape au moment où elle se produit, au lieu d'une attente muette. Une erreur survenue pendant le flux arrive comme un événement `error`, avec le même message clair qu'ailleurs, et rien n'est enregistré.
+
+**Conversation** : l'agent reçoit les 3 derniers échanges (sans leurs anciens numéros de citation) et formule lui-même ses recherches : pas besoin de l'étape de reformulation de la réponse rapide.
 
 ## Choix techniques
 

@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: ao
       POSTGRES_DB: ao
     ports:
-      - "5433:5432"
+      - "${PLICO_DB_PORT:-5433}:5432"  # autre port si 5433 est pris : PLICO_DB_PORT=5435
     volumes:
       - pgdata:/var/lib/postgresql/data
 volumes:
