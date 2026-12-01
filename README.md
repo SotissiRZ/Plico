@@ -7,7 +7,7 @@
 - Projets : un par appel d'offres, avec rôle (soumissionnaire ou acheteur), statut, référence, maître d'ouvrage, date limite ; recherche et questions limitées au projet ouvert
 - Lecture des PDF page par page, avec OCR français pour les pages scannées
 - Découpage qui conserve la page et l'article
-- Indépendant du fournisseur d'IA : Gemini, OpenAI, xAI (Grok), Mistral, DeepSeek, Groq, OpenRouter, Ollama en local ou toute API compatible OpenAI, réglés dans `.env` (génération et embeddings séparément)
+- Indépendant du fournisseur d'IA : Gemini, Anthropic (Claude), OpenAI, xAI (Grok), Mistral, DeepSeek, Groq, OpenRouter, Ollama en local ou toute API compatible OpenAI, réglés dans `.env` (génération et embeddings séparément)
 - Embeddings stockés dans PostgreSQL/pgvector
 - Recherche hybride : vecteurs + plein texte français, fusionnés par Reciprocal Rank Fusion
 - Vérification automatique des chiffres et dates de chaque réponse dans la source citée
@@ -122,11 +122,11 @@ Les appels au fournisseur d'IA sont relancés automatiquement sur les erreurs te
 
 Plico ne dépend d'aucun fournisseur : tout se règle dans `.env` (voir `.env.example`).
 
-- **Génération** (réponses, fiche) : `LLM_PROVIDER`, `LLM_MODEL`, `LLM_FALLBACK_MODEL`. Fournisseurs prévus : `gemini`, `openai`, `xai`, `mistral`, `deepseek`, `groq`, `openrouter`, `ollama` (local, sans clé), ou `compatible` avec `LLM_BASE_URL` pour toute autre API compatible OpenAI. La clé est lue dans `LLM_API_KEY`, sinon dans celle du fournisseur (`XAI_API_KEY`…). Changer de modèle de génération ne demande rien d'autre.
-- **Embeddings** (recherche) : `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIM`, réglés à part (certains fournisseurs n'en proposent pas). La base retient le modèle qui l'a indexée : avec un autre modèle, Plico refuse de chercher (les vecteurs ne seraient pas comparables) et demande `python -m plico reindex`, qui recalcule tout l'index, change sa dimension si besoin, et ne touche à rien si le fournisseur échoue en route.
+- **Génération** (réponses, fiche) : `LLM_PROVIDER`, `LLM_MODEL`, `LLM_FALLBACK_MODEL`. Fournisseurs prévus : `gemini`, `anthropic` (Claude), `openai`, `xai`, `mistral`, `deepseek`, `groq`, `openrouter`, `ollama` (local, sans clé), ou `compatible` avec `LLM_BASE_URL` pour toute autre API compatible OpenAI. La clé est lue dans `LLM_API_KEY`, sinon dans celle du fournisseur (`XAI_API_KEY`…). Changer de modèle de génération ne demande rien d'autre.
+- **Embeddings** (recherche) : `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIM`, réglés à part (certains fournisseurs n’en proposent pas, comme Anthropic ; on garde alors Gemini, OpenAI, Mistral ou Ollama pour la recherche). La base retient le modèle qui l'a indexée : avec un autre modèle, Plico refuse de chercher (les vecteurs ne seraient pas comparables) et demande `python -m plico reindex`, qui recalcule tout l'index, change sa dimension si besoin, et ne touche à rien si le fournisseur échoue en route.
 - Les anciens réglages (`GEMINI_API_KEY`, `GENERATION_MODEL`, `GENERATION_FALLBACK_MODEL`) restent reconnus.
 
-Architecture : `plico/providers/` contient un adaptateur par famille (`gemini.py`, `openai_compat.py` pour toutes les API compatibles OpenAI) ; chacun traduit les erreurs de son fournisseur en erreurs communes (`base.py` : temporaire, quota avec délai, clé refusée, requête refusée). Le reste du code (relances, repli sur le modèle de secours dans `chain.py`, messages d'erreur) ne connaît que ces erreurs communes. Ajouter un fournisseur au protocole différent = écrire un adaptateur, sans toucher au reste.
+Architecture : `plico/providers/` contient un adaptateur par famille (`gemini.py`, `claude.py` pour Anthropic avec son SDK officiel, `openai_compat.py` pour toutes les API compatibles OpenAI) ; chacun traduit les erreurs de son fournisseur en erreurs communes (`base.py` : temporaire, quota avec délai, clé refusée, requête refusée). Le reste du code (relances, repli sur le modèle de secours dans `chain.py`, messages d'erreur) ne connaît que ces erreurs communes. Ajouter un fournisseur au protocole différent = écrire un adaptateur, sans toucher au reste.
 
 ## Choix techniques
 

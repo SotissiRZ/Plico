@@ -924,3 +924,105 @@ def test_changing_embedding_model_requires_reindex(sample_pdf):
         query = "Quel est le montant de la caution provisoire ?"
         results = hybrid_search(connection, query, other.embed_query(query), project_id=project["id"])
         assert results[0].page == 2
+
+
+# --- Adaptateur Anthropic (Claude) : vrai SDK, faux serveur --------------------------
+
+def _anthropic_with_fake_server(replies):
+    """Client Anthropic réel dont les requêtes partent vers un faux serveur local."""
+    import json
+
+    import anthropic
+    import httpx2
+
+    requests = []
+
+    def server(request):
+        body = json.loads(request.content) if request.content else {}
+        requests.append((request.url.path, dict(request.headers), body))
+        status, payload, headers = replies.pop(0)
+        return httpx2.Response(status, json=payload, headers=headers)
+
+    client = anthropic.Anthropic(api_key="cle-test", max_retries=0,
+                                 http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(server)))
+    return client, requests
+
+
+def _message(text, stop_reason="end_turn"):
+    return {"id": "msg_test", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
+            "content": [{"type": "thinking", "thinking": "", "signature": "sig"}, {"type": "text", "text": text}],
+            "stop_reason": stop_reason, "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 5}}
+
+
+def test_anthropic_adapter_sends_documented_requests():
+    from plico.fiche import Fiche
+    from plico.providers.claude import REFUSAL_FALLBACK_BETA, AnthropicModel
+
+    client, requests = _anthropic_with_fake_server([
+        (200, _message("La caution est de 25 000 dirhams [1]."), {}),
+        (200, _message('{"objet": {"valeur": "Climatisation", "sources": [1]}}'), {}),
+        (200, {"id": "claude-opus-5-5", "type": "model", "display_name": "Claude Opus 5.5",
+               "created_at": "2026-01-01T00:00:00Z", "max_input_tokens": 1_000_000, "max_tokens": 128_000}, {}),
+    ])
+    model = AnthropicModel("claude-opus-5-5", client=client)
+
+    # Réponse libre : texte seul (bloc de raisonnement ignoré), repli serveur en cas de refus.
+    assert model.generate("consignes", "question") == "La caution est de 25 000 dirhams [1]."
+    _path, headers, body = requests[0]
+    assert REFUSAL_FALLBACK_BETA in headers.get("anthropic-beta", "")
+    assert body["fallbacks"] == "default" and body["system"] == "consignes"
+    assert body["output_config"] == {"effort": "medium"} and "temperature" not in body
+
+    # Sortie structurée : schéma envoyé par le SDK, JSON renvoyé tel quel puis validé par Plico.
+    assert Fiche.model_validate_json(model.generate("consignes", "dossier", schema=Fiche)).objet.valeur == "Climatisation"
+    structured = requests[1][2]["output_config"]["format"]
+    assert structured["type"] == "json_schema" and "objet" in structured["schema"]["properties"]
+
+    assert model.context_tokens == 1_000_000  # demandé une fois à l'API des modèles
+    assert requests[2][0].endswith("/models/claude-opus-5-5")
+
+
+def test_anthropic_adapter_translates_errors_and_refusals():
+    from plico.providers.base import AuthError, QuotaError, RequestError, TemporaryError
+    from plico.providers.claude import AnthropicModel
+
+    error = lambda kind, message: {"type": "error", "error": {"type": kind, "message": message}}  # noqa: E731
+    client, requests = _anthropic_with_fake_server([
+        (429, error("rate_limit_error", "trop de requêtes"), {"retry-after": "30"}),
+        (529, error("overloaded_error", "surchargé"), {}),
+        (401, error("authentication_error", "clé invalide"), {}),
+        (404, error("not_found_error", "modèle inconnu"), {}),
+        (200, _message("", stop_reason="refusal"), {}),
+    ])
+    model = AnthropicModel("claude-haiku-5-5", client=client)  # sans repli serveur : endpoint standard
+    with pytest.raises(QuotaError) as quota:
+        model.generate("s", "p")
+    assert quota.value.retry_after == 30
+    assert "anthropic-beta" not in requests[0][1] and "fallbacks" not in requests[0][2]
+    with pytest.raises(TemporaryError):  # 529 : réessayer, ou passer au modèle de secours
+        model.generate("s", "p")
+    with pytest.raises(AuthError):
+        model.generate("s", "p")
+    with pytest.raises(RequestError, match="404"):
+        model.generate("s", "p")
+    with pytest.raises(RequestError, match="refusé"):
+        model.generate("s", "p")
+
+
+def test_anthropic_provider_settings(monkeypatch):
+    from plico.config import load_settings
+    from plico.providers import make_embedder, make_generator
+
+    for name in ["LLM_PROVIDER", "LLM_MODEL", "LLM_FALLBACK_MODEL", "LLM_API_KEY", "GENERATION_MODEL",
+                 "GENERATION_FALLBACK_MODEL", "EMBEDDING_PROVIDER", "EMBEDDING_MODEL"]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("plico.config.load_dotenv", lambda: None)
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "cle-test")
+    settings = load_settings()
+    assert settings.llm_model == "claude-opus-5-5" and settings.llm_fallback_model == ""
+    assert make_generator(settings).description == "anthropic/claude-opus-5-5"
+
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "anthropic")
+    with pytest.raises(ValueError, match="embeddings"):
+        make_embedder(load_settings())

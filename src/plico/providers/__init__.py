@@ -20,7 +20,8 @@ def make_generator(settings: Settings):
     provider = settings.llm_provider
     if not settings.llm_model:
         raise ValueError("LLM_MODEL est vide : indique le modèle de génération dans .env")
-    _require_key(provider, settings.llm_api_key, "LLM_API_KEY")
+    if provider != "anthropic":  # le SDK Anthropic trouve seul ses identifiants (clé, profil)
+        _require_key(provider, settings.llm_api_key, "LLM_API_KEY")
     names = [settings.llm_model]
     if settings.llm_fallback_model and settings.llm_fallback_model != settings.llm_model:
         names.append(settings.llm_fallback_model)
@@ -28,6 +29,10 @@ def make_generator(settings: Settings):
         from plico.providers.gemini import GeminiModel  # SDK Google chargé seulement si utilisé
 
         models = [GeminiModel(settings.llm_api_key, name, settings.llm_context_tokens) for name in names]
+    elif provider == "anthropic":
+        from plico.providers.claude import AnthropicModel
+
+        models = [AnthropicModel(name, settings.llm_api_key, settings.llm_context_tokens) for name in names]
     else:
         from plico.providers.openai_compat import OpenAICompatClient, OpenAICompatModel
 
@@ -38,6 +43,11 @@ def make_generator(settings: Settings):
 
 def make_embedder(settings: Settings):
     provider = settings.embedding_provider
+    if provider == "anthropic":
+        raise ValueError(
+            "Anthropic ne propose pas de modèle d'embeddings : garde un autre EMBEDDING_PROVIDER "
+            "(gemini, openai, mistral, ollama…) pour la recherche."
+        )
     if not settings.embedding_model:
         raise ValueError("EMBEDDING_MODEL est vide : indique le modèle d'embeddings dans .env")
     _require_key(provider, settings.embedding_api_key, "EMBEDDING_API_KEY")

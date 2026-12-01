@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 # Fournisseur -> (adresse de l'API compatible OpenAI, variable de la clé). Gemini a son adaptateur.
 PROVIDERS = {
     "gemini": (None, "GEMINI_API_KEY"),
+    "anthropic": (None, "ANTHROPIC_API_KEY"),  # Claude, adaptateur dédié (SDK officiel)
     "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
     "xai": ("https://api.x.ai/v1", "XAI_API_KEY"),
     "mistral": ("https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
@@ -22,6 +23,7 @@ PROVIDERS = {
 }
 GEMINI_DEFAULTS = {"model": "gemini-3.8-flash", "fallback": "gemini-3.5-flash-lite",
                    "embedding": "gemini-embedding-001"}
+DEFAULT_MODELS = {"gemini": GEMINI_DEFAULTS["model"], "anthropic": "claude-opus-5-5"}
 
 
 @dataclass(frozen=True)
@@ -65,7 +67,7 @@ def load_settings() -> Settings:
         database_url=_env("DATABASE_URL", default="postgresql://ao:ao@localhost:5433/ao"),
         llm_provider=llm,
         # Anciens noms (GENERATION_MODEL…) toujours lus : un .env existant continue de marcher.
-        llm_model=_env("LLM_MODEL", "GENERATION_MODEL", default=GEMINI_DEFAULTS["model"] if gemini_llm else ""),
+        llm_model=_env("LLM_MODEL", "GENERATION_MODEL", default=DEFAULT_MODELS.get(llm, "")),
         llm_fallback_model=_env("LLM_FALLBACK_MODEL", "GENERATION_FALLBACK_MODEL",
                                 default=GEMINI_DEFAULTS["fallback"] if gemini_llm else ""),
         llm_api_key=_env("LLM_API_KEY", PROVIDERS[llm][1] or ""),
