@@ -1,21 +1,22 @@
 """Interface web : comptes, projets, documents, recherche, questions, agent et suivi."""
 import json
+import re
 import logging
 import shutil
 import uuid
 from collections.abc import Iterator
 from dataclasses import asdict
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
 import psycopg
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from plico import accounts, actions, jobs, veille
+from plico import accounts, actions, dossier, jobs, veille
 from plico import db as store
 from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import Generator
@@ -167,6 +168,19 @@ class AiKey(BaseModel):
     provider: str = Field(min_length=2, max_length=40)
     model: str = Field(min_length=1, max_length=200)
     api_key: str = Field(min_length=8, max_length=500)
+
+
+class PieceAssignment(BaseModel):
+    company_document_id: int | None = None
+    draft_id: int | None = None
+    validity_months: int | None = Field(default=None, ge=1, le=120)
+
+
+class CompanyDocumentUpdate(BaseModel):
+    kind: str | None = None
+    label: str | None = Field(default=None, min_length=1, max_length=300)
+    issued_on: date | None = None
+    expires_on: date | None = None
 
 
 class WatchSettings(BaseModel):
@@ -824,6 +838,102 @@ def create_app(
         if not updated:
             raise HTTPException(404, "Avis introuvable")
         return {"dismissed": notice_id}
+
+    # --- Dossier de réponse : « Mes pièces » et l'onglet Dossier de chaque projet ----------
+
+    def company_document_or_404(document_id: int, user=Depends(current_user), connection=Depends(db)) -> dict:
+        found = dossier.get_company_document(connection, document_id)
+        if found is None or found["user_id"] != user["id"]:
+            raise HTTPException(404, "Pièce introuvable")
+        return found
+
+    def _date(value: str | None) -> date | None:
+        try:
+            return date.fromisoformat(value) if value else None
+        except ValueError as error:
+            raise HTTPException(422, "Date invalide (format AAAA-MM-JJ)") from error
+
+    @app.get("/api/company-documents")
+    def company_documents(user=Depends(current_user), connection=Depends(db)) -> dict:
+        return {"documents": dossier.list_company_documents(connection, user["id"]), "kinds": dossier.DOCUMENT_KINDS}
+
+    @app.post("/api/company-documents", status_code=201)
+    def add_company_document(file: UploadFile, kind: str = Form(...), label: str = Form(""),
+                             issued_on: str = Form(""), expires_on: str = Form(""),
+                             user=Depends(current_user), connection=Depends(db)) -> dict:
+        return dossier.add_company_document(connection, pdf_dir, user["id"], kind, label, file.filename or "piece",
+                                            file.file, _date(issued_on), _date(expires_on))
+
+    @app.patch("/api/company-documents/{document_id}")
+    def edit_company_document(body: CompanyDocumentUpdate, document=Depends(company_document_or_404),
+                              connection=Depends(db)) -> dict:
+        return dossier.update_company_document(connection, document["id"], **body.model_dump(exclude_unset=True))
+
+    @app.delete("/api/company-documents/{document_id}")
+    def remove_company_document(document=Depends(company_document_or_404), connection=Depends(db)) -> dict:
+        dossier.delete_company_document(connection, pdf_dir, document)
+        return {"deleted": document["id"]}
+
+    @app.get("/api/company-documents/{document_id}/file")
+    def company_document_file(document=Depends(company_document_or_404)) -> FileResponse:
+        path = dossier.company_dir(pdf_dir, document["user_id"]) / document["stored_name"]
+        if not path.is_file():
+            raise HTTPException(404, "Fichier introuvable")
+        return FileResponse(path, filename=document["filename"])
+
+    @app.get("/api/projects/{project_id}/dossier")
+    def bid_dossier(project=Depends(project_or_404), connection=Depends(db)) -> dict:
+        return {**dossier.readiness(connection, project), "status_labels": dossier.STATUS_LABELS}
+
+    @app.put("/api/tasks/{task_id}/piece")
+    def assign_piece(body: PieceAssignment, task=Depends(task_or_404), user=Depends(current_user),
+                     connection=Depends(db)) -> dict:
+        """Choix (ou confirmation) de l'utilisateur : ce qui fournit cette pièce."""
+        if body.company_document_id is not None:
+            found = dossier.get_company_document(connection, body.company_document_id)
+            if found is None or found["user_id"] != user["id"]:
+                raise HTTPException(404, "Pièce introuvable")
+        if body.draft_id is not None:
+            draft = actions.get_draft(connection, body.draft_id)
+            if draft is None or draft["project_id"] != task["project_id"]:
+                raise HTTPException(404, "Document introuvable")
+        dossier.assign(connection, task["id"], body.company_document_id, body.draft_id,
+                       body.validity_months or task["validity_months"], "utilisateur")
+        return actions.get_task(connection, task["id"])
+
+    @app.post("/api/tasks/{task_id}/attachment")
+    def attach_file(file: UploadFile, task=Depends(task_or_404), connection=Depends(db)) -> dict:
+        name = dossier.save_attachment(pdf_dir, task["project_id"], task["id"], file.filename or "fichier", file.file)
+        connection.execute("UPDATE tasks SET attachment_name = %s, company_document_id = NULL, draft_id = NULL, "
+                           "matched_by = 'utilisateur' WHERE id = %s", (name, task["id"]))
+        connection.commit()
+        return actions.get_task(connection, task["id"])
+
+    @app.post("/api/projects/{project_id}/dossier/suggest")
+    def suggest_dossier(project=Depends(project_or_404), user=Depends(current_user),
+                        connection=Depends(db)) -> JSONResponse:
+        _generator, own_key = generators.for_user(connection, user["id"])
+        if not own_key:
+            accounts.check_quota(connection, user, "ia", 1, limits)
+        return start(connection, user, project["id"], "bid_match", {})
+
+    @app.get("/api/projects/{project_id}/dossier.zip")
+    def dossier_zip(project=Depends(project_or_404), connection=Depends(db)) -> Response:
+        """Le dossier à déposer : bordereau, puis les pièces numérotées dans l'ordre de la checklist."""
+        content = dossier.export_zip(connection, project, pdf_dir, pdf_dir)
+        name = re.sub(r"[^A-Za-z0-9]+", "-", project["name"]).strip("-")[:50] or "dossier"
+        return Response(content, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="dossier-{name}.zip"'})
+
+    @app.post("/api/projects/{project_id}/deposit")
+    def deposit(project=Depends(project_or_404), connection=Depends(db)) -> dict:
+        """L'utilisateur déclare avoir déposé son offre (Plico ne dépose jamais lui-même)."""
+        if project["role"] != "soumissionnaire":
+            raise HTTPException(422, "Le dépôt concerne les projets où tu réponds à un appel d'offres.")
+        connection.execute("UPDATE projects SET submitted_at = now(), status = 'soumis', updated_at = now() "
+                           "WHERE id = %s", (project["id"],))
+        connection.commit()
+        return store.get_project(connection, project["id"])
 
     @app.get("/api/upcoming")
     def upcoming(days: int = 30, connection=Depends(db), user=Depends(current_user)) -> list[dict]:

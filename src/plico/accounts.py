@@ -276,6 +276,7 @@ def delete_account(connection: psycopg.Connection, user_id: int, password: str, 
     connection.commit()
     for project_id in project_ids:  # les PDF, hors de la base
         shutil.rmtree(pdf_dir / str(project_id), ignore_errors=True)
+    shutil.rmtree(pdf_dir / "_entreprises" / str(user_id), ignore_errors=True)  # « Mes pièces »
     return len(project_ids)
 
 

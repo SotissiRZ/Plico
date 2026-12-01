@@ -33,7 +33,7 @@ from datetime import date, datetime, timedelta
 
 import psycopg
 
-from plico import actions
+from plico import actions, dossier
 from plico import db as store
 from plico.answer import CITATION_RE, NOT_FOUND, cited_numbers
 from plico.embeddings import Embedder
@@ -457,8 +457,12 @@ class ProjectToolbox:
         pending = actions.list_proposals(self.connection, self.project_id, "en_attente")
         drafts = actions.list_drafts(self.connection, self.project_id)
         decision = actions.latest_decision(self.connection, self.project_id)
-        return Outcome(actions.follow_up_text(tasks, pending, drafts, decision and decision["outcome"]),
-                       f"{len(tasks)} élément{'s' if len(tasks) > 1 else ''} dans le suivi"
+        text = actions.follow_up_text(tasks, pending, drafts, decision and decision["outcome"])
+        if self.project.get("role") == "soumissionnaire" and any(t["kind"] == "piece" for t in tasks):
+            state = dossier.readiness(self.connection, self.project)  # dossier de réponse (onglet Dossier)
+            text += "\n\nDossier de réponse : " + ("prêt à déposer." if state["ready"] else "pas encore prêt :\n"
+                                                    + "\n".join(f"- {b}" for b in state["blockers"][:15]))
+        return Outcome(text, f"{len(tasks)} élément{'s' if len(tasks) > 1 else ''} dans le suivi"
                        + (f", {len(pending)} proposition(s) en attente" if pending else ""))
 
     def _already_proposed(self) -> Outcome | None:

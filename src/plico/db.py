@@ -381,6 +381,33 @@ ALTER TABLE notice_matches ADD COLUMN project_id BIGINT REFERENCES projects(id) 
 """
 
 
+MIGRATION_14_BID_DOSSIER = """
+-- « Mes pièces » : documents permanents de l'entreprise, réutilisés d'un appel d'offres à l'autre.
+CREATE TABLE company_documents (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    filename TEXT NOT NULL,       -- nom d'origine
+    stored_name TEXT NOT NULL,    -- nom sur le disque (unique)
+    size INT NOT NULL,
+    issued_on DATE,               -- date de délivrance
+    expires_on DATE,              -- date d'expiration, si la pièce en a une
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX company_documents_user_idx ON company_documents (user_id, kind);
+-- Dossier de réponse : ce qui fournit chaque pièce de la checklist.
+ALTER TABLE tasks ADD COLUMN company_document_id BIGINT REFERENCES company_documents(id) ON DELETE SET NULL;
+ALTER TABLE tasks ADD COLUMN draft_id BIGINT REFERENCES drafts(id) ON DELETE SET NULL;
+ALTER TABLE tasks ADD COLUMN attachment_name TEXT;  -- fichier propre à ce marché (offre signée…)
+ALTER TABLE tasks ADD COLUMN validity_months INT;   -- « datant de moins de N mois », lu dans l'exigence
+ALTER TABLE tasks ADD COLUMN match_note TEXT;
+ALTER TABLE tasks ADD COLUMN matched_by TEXT CHECK (matched_by IN ('ia', 'utilisateur'));
+-- Dépôt : déclaré par l'utilisateur (Plico ne dépose jamais lui-même).
+ALTER TABLE projects ADD COLUMN submitted_at TIMESTAMPTZ;
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -397,6 +424,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (11, MIGRATION_11_PASSWORD_RESET),
         (12, _migration_12(dimension)),
         (13, MIGRATION_13_WATCH_DIGEST_AND_PROJECTS),
+        (14, MIGRATION_14_BID_DOSSIER),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("

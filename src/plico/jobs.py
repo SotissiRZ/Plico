@@ -29,7 +29,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from plico import accounts, actions, veille
+from plico import accounts, actions, dossier, veille
 from plico import db as store
 from plico.config import Settings
 from plico.errors import AppError, ServiceUnavailable, explain
@@ -168,9 +168,17 @@ class Worker:
         staged.write_bytes(content)
         return self._import(connection, {**job, "payload": {"staged": relative, "filename": filename}})
 
+    def _bid_match(self, connection, job: dict) -> dict:
+        """Dossier de réponse : le modèle suggère quelle pièce fournit chaque exigence."""
+        generator, own_key = self.generators.for_user(connection, job["user_id"])
+        count = dossier.suggest(connection, store.get_project(connection, job["project_id"]), generator)
+        if count and not own_key:
+            accounts.record_usage(connection, job["user_id"], "ia")
+        return {"suggested": count}
+
     def run(self, connection: psycopg.Connection, job: dict) -> None:
         handlers = {"import": self._import, "fiche": self._fiche, "veille": self._veille,
-                    "notice_import": self._notice_import}
+                    "notice_import": self._notice_import, "bid_match": self._bid_match}
         try:
             result = handlers[job["kind"]](connection, job)
         except Exception as error:

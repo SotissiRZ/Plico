@@ -422,6 +422,7 @@
     <button class="primary" id="new-project">+ Nouveau projet</button>
     <button id="open-profile" type="button" title="Ce que l'agent sait de ton entreprise">Mon entreprise</button>
     <a href="#/veille" class="nav-link" id="nav-veille">Veille des appels d'offres</a>
+    <a href="#/pieces" class="nav-link" id="nav-pieces">Mes pièces</a>
     <input id="filter" type="search" placeholder="Filtrer les projets…" aria-label="Filtrer les projets">
     <ul class="project-list" id="projects"><li class="muted">Chargement…</li></ul>
     <div class="account-box" id="account-box"></div>
@@ -741,7 +742,7 @@ function toLocalInput(iso) {  // ISO -> valeur pour <input type="datetime-local"
 
 // --- Navigation : #/p/12 ou #/p/12/documents -----------------------------------
 function route() {
-  const match = location.hash.match(/^#\/p\/(\d+)(?:\/(documents|questions|suivi))?/);
+  const match = location.hash.match(/^#\/p\/(\d+)(?:\/(documents|questions|suivi|dossier))?/);
   return match ? {id: Number(match[1]), tab: match[2] || null} : {id: null, tab: null};
 }
 window.addEventListener("hashchange", render);
@@ -776,7 +777,10 @@ async function render() {
   const {id, tab} = route();
   renderProjectList();
   $("#nav-veille").classList.toggle("on", location.hash === "#/veille");
+  $("#nav-pieces").classList.toggle("on", location.hash === "#/pieces");
+  $("#main").onclick = null;  // chaque page pose son propre gestionnaire
   if (location.hash === "#/veille") return renderVeille();
+  if (location.hash === "#/pieces") return renderPieces();
   if (!id) return renderHome();
   try {
     if (state.project?.id !== id) {
@@ -850,6 +854,7 @@ function renderProject() {
         <a href="#/p/${p.id}" class="${state.tab === "fiche" ? "on" : ""}">Fiche</a>
         <a href="#/p/${p.id}/questions" class="${state.tab === "questions" ? "on" : ""}">Questions</a>
         <a href="#/p/${p.id}/suivi" id="tab-suivi" class="${state.tab === "suivi" ? "on" : ""}">${suiviTabLabel(p)}</a>
+        ${p.role === "soumissionnaire" ? `<a href="#/p/${p.id}/dossier" class="${state.tab === "dossier" ? "on" : ""}">Dossier</a>` : ""}
         <a href="#/p/${p.id}/documents" class="${state.tab === "documents" ? "on" : ""}">Documents (${state.documents.length})</a>
         <div class="tab-tools" id="tab-tools"></div>
       </nav>
@@ -857,7 +862,8 @@ function renderProject() {
     <section id="tab" class="tab-body"></section>`;
   $("#status").addEventListener("change", (e) => updateProject({status: e.target.value}));
   $("#edit-project").addEventListener("click", () => openProjectDialog(p));
-  ({documents: renderDocuments, questions: renderQuestions, fiche: renderFiche, suivi: renderSuivi})[state.tab]();
+  ({documents: renderDocuments, questions: renderQuestions, fiche: renderFiche, suivi: renderSuivi,
+    dossier: renderDossier})[state.tab]();
 }
 
 async function updateProject(fields) {
@@ -1970,6 +1976,175 @@ function renderSearch(r, open = true) {
   if (!r.sources.length) return `<div class="panel muted">Aucun passage trouvé.</div>`;
   return `<details ${open ? "open" : ""}><summary>${r.sources.length} passage(s) trouvé(s), sans IA</summary>
     ${r.sources.map((s, i) => sourceCard(s, i + 1, false)).join("")}</details>`;
+}
+
+// --- « Mes pièces » : documents permanents de l'entreprise -------------------------------
+function validityBadge(doc) {
+  if (!doc.expires_on) return "";
+  const days = Math.ceil((new Date(doc.expires_on) - new Date()) / 86400000);
+  return days < 0 ? `<span class="badge late">expirée</span>`
+    : days <= 30 ? `<span class="badge due-near">expire dans ${days} j</span>` : "";
+}
+const shortDate = (iso) => iso ? new Date(iso).toLocaleDateString("fr-FR") : "";
+
+async function renderPieces() {
+  state.project = null;
+  $("#main").innerHTML = `<div class="page">${mobileTop()}<p class="muted"><span class="spinner"></span>Chargement…</p></div>`;
+  let data;
+  try { data = await api("/api/company-documents"); } catch (error) {
+    $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="error-box">${esc(error.message)}</div></div>`;
+    return;
+  }
+  if (location.hash !== "#/pieces") return;
+  const byKind = {};
+  data.documents.forEach((d) => { (byKind[d.kind] ||= []).push(d); });
+  const row = (d) => `<li>
+      <span class="item-label"><b>${esc(d.label)}</b> <span class="muted">· ${esc(d.filename)}</span></span>
+      <span class="item-due">${d.issued_on ? `délivrée le ${shortDate(d.issued_on)}` : `<span class="warn">date de délivrance ?</span>`}
+        ${d.expires_on ? ` · expire le ${shortDate(d.expires_on)}` : ""}</span> ${validityBadge(d)}
+      <a class="item-src" href="/api/company-documents/${d.id}/file">Ouvrir ↓</a>
+      <button class="remove" data-delete-piece="${d.id}" title="Supprimer" aria-label="Supprimer">✕</button></li>`;
+  $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col">
+    <h1 style="margin:0">Mes pièces</h1>
+    <p class="muted" style="margin:4px 0 16px">Les documents permanents de ton entreprise, déposés une fois et réutilisés
+      dans le dossier de chaque appel d'offres. Indique leur date de délivrance : Plico vérifie qu'ils seront encore
+      valables à la date limite de dépôt (« datant de moins de 3 mois »…).</p>
+    <form class="panel" id="piece-form">
+      <h2>Ajouter une pièce</h2>
+      <div class="field-row">
+        <select name="kind" required>${Object.entries(data.kinds).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select>
+        <input name="label" maxlength="300" placeholder="Intitulé (ex. : Attestation fiscale 2026)">
+      </div>
+      <div class="field-row">
+        <label class="field"><span>Délivrée le</span><input name="issued_on" type="date"></label>
+        <label class="field"><span>Expire le <span class="muted">(si indiqué)</span></span><input name="expires_on" type="date"></label>
+        <label class="field"><span>Fichier (PDF, image, Word, 20 Mo au plus)</span>
+          <input name="file" type="file" required accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xlsx"></label>
+      </div>
+      <button class="primary" type="submit">Ajouter</button>
+    </form>
+    ${data.documents.length ? Object.entries(byKind).map(([kind, docs]) => `<section class="suivi-section">
+        <h3>${esc(data.kinds[kind])} <span class="muted">${docs.length}</span></h3>
+        <ul class="task-list">${docs.map(row).join("")}</ul></section>`).join("")
+      : `<p class="muted" style="margin-top:16px">Aucune pièce pour l'instant.</p>`}
+  </div></div>`;
+  $("#piece-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const button = e.target.querySelector("button[type=submit]");
+    button.disabled = true;
+    try {
+      await api("/api/company-documents", {method: "POST", body: new FormData(e.target)});
+      showNotice("Pièce ajoutée.");
+      renderPieces();
+    } catch (error) { showError(error.message); button.disabled = false; }
+  });
+  $("#main").onclick = async (e) => {
+    const id = e.target.dataset?.deletePiece;
+    if (!id || !confirm("Supprimer cette pièce ? Elle sera retirée des dossiers où elle était utilisée.")) return;
+    try { await api(`/api/company-documents/${id}`, {method: "DELETE"}); } catch (error) { return showError(error.message); }
+    renderPieces();
+  };
+}
+
+// --- Onglet Dossier : chaque pièce exigée, ce qui la fournit, et « prêt à déposer » ----------
+const PIECE_STATUS_CLASS = {fourni: "eval-favorable", a_confirmer: "kind-piece", expire: "late",
+                            a_verifier: "due-near", manquant: "late"};
+
+async function renderDossier() {
+  const project = state.project, projectId = project.id;
+  $("#tab").innerHTML = `<div class="col"><p class="muted"><span class="spinner"></span>Chargement…</p></div>`;
+  let data, pieces, drafts;
+  try {
+    [data, pieces, drafts] = await Promise.all([api(`/api/projects/${projectId}/dossier`),
+      api("/api/company-documents"), api(`/api/projects/${projectId}/drafts`)]);
+  } catch (error) {
+    $("#tab").innerHTML = `<div class="col"><div class="error-box">${esc(error.message)}</div></div>`;
+    return;
+  }
+  if (state.project?.id !== projectId || state.tab !== "dossier") return;
+  const L = data.status_labels;
+  const choices = (piece) => {
+    const current = piece.provider ? `${piece.provider.type}:${piece.provider.id ?? ""}` : "";
+    const option = (value, label) => `<option value="${value}" ${value === current ? "selected" : ""}>${esc(label)}</option>`;
+    return `<select data-assign="${piece.task_id}" aria-label="Ce qui fournit cette pièce">
+      ${option("", "— Choisir —")}
+      ${pieces.documents.length ? `<optgroup label="Mes pièces">${pieces.documents.map((d) =>
+        option(`piece:${d.id}`, `${d.label}${d.issued_on ? ` (${shortDate(d.issued_on)})` : ""}`)).join("")}</optgroup>` : ""}
+      ${drafts.length ? `<optgroup label="Documents rédigés">${drafts.map((d) => option(`document:${d.id}`, d.title)).join("")}</optgroup>` : ""}
+      ${piece.provider?.type === "fichier" ? option("fichier:", `Fichier : ${piece.provider.label}`) : ""}
+      <option value="upload">Fichier propre à ce marché…</option></select>
+      <input type="file" hidden data-upload="${piece.task_id}" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xlsx">`;
+  };
+  const rows = data.pieces.map((p, i) => `<tr>
+      <td>${i + 1}</td>
+      <td><b>${esc(p.label)}</b> ${sourceLinks(p.sources)}
+        ${p.validity_months ? `<div class="muted" style="font-size:12px">Doit dater de moins de ${p.validity_months} mois au dépôt</div>` : ""}</td>
+      <td>${choices(p)}</td>
+      <td><span class="badge ${PIECE_STATUS_CLASS[p.status]}">${esc(L[p.status])}</span>
+        ${p.why ? `<div class="muted" style="font-size:12px">${esc(p.why)}</div>` : ""}
+        ${p.status === "a_confirmer" ? `<button class="compact" data-confirm="${p.task_id}" data-value="${p.provider.type}:${p.provider.id}">Confirmer</button>` : ""}</td>
+    </tr>`).join("");
+  const submitted = data.submitted_at ? `<p class="ok" style="margin:0"><b>✓ Déposé le ${esc(formatDate(data.submitted_at))}</b></p>` : "";
+  $("#tab").innerHTML = `<div class="col wide">
+    <div class="panel ${data.ready ? "proposal validee" : ""}">
+      ${submitted || (data.ready ? `<p class="ok" style="margin:0"><b>✓ Prêt à déposer</b> : toutes les pièces sont fournies, valables à la date limite et confirmées.</p>`
+        : `<p style="margin:0"><b>Pas encore prêt</b> <span class="muted">· ${data.blockers.length} point(s)</span></p>
+           <ul style="margin:6px 0 0;font-size:13.5px">${data.blockers.slice(0, 12).map((b) => `<li>${esc(b)}</li>`).join("")}</ul>`)}
+      <div class="suivi-actions">
+        <button id="dossier-suggest">Préparer avec l'IA</button>
+        <a href="/api/projects/${projectId}/dossier.zip"><button type="button">Télécharger le dossier (ZIP)</button></a>
+        ${project.role === "soumissionnaire" && !data.submitted_at ? `<button class="primary" id="dossier-deposit">Marquer comme déposé</button>` : ""}
+        <span class="muted" id="dossier-status"></span>
+      </div>
+      <p class="muted" style="font-size:12.5px;margin:8px 0 0">Plico prépare ; tu signes, cachettes et déposes. Pense aux originaux
+        ou copies certifiées, au nombre d'exemplaires et au mode de dépôt exigés. Tes pièces permanentes se gèrent dans
+        <a href="#/pieces">Mes pièces</a>.</p>
+    </div>
+    ${data.pieces.length ? `<div class="table-scroll"><table class="gonogo"><thead><tr><th>N°</th><th>Pièce exigée</th>
+      <th>Fournie par</th><th>État</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<p class="muted">Aucune pièce dans la checklist : fais-la préparer dans l'onglet <a href="#/p/${projectId}/suivi">Suivi</a>.</p>`}
+  </div>`;
+  const put = async (taskId, value) => {
+    const [type, id] = value.split(":");
+    const body = {company_document_id: type === "piece" ? Number(id) : null, draft_id: type === "document" ? Number(id) : null};
+    try { await api(`/api/tasks/${taskId}/piece`, {method: "PUT", json: body}); } catch (error) { showError(error.message); }
+    renderDossier();
+  };
+  $("#tab").onchange = async (e) => {
+    if (e.target.dataset.assign) {
+      if (e.target.value === "upload") return $(`input[data-upload="${e.target.dataset.assign}"]`).click();
+      if (e.target.value.startsWith("fichier:")) return;
+      return put(e.target.dataset.assign, e.target.value);
+    }
+    if (e.target.dataset.upload && e.target.files[0]) {
+      const form = new FormData();
+      form.append("file", e.target.files[0]);
+      try { await api(`/api/tasks/${e.target.dataset.upload}/attachment`, {method: "POST", body: form}); showNotice("Fichier ajouté."); }
+      catch (error) { showError(error.message); }
+      renderDossier();
+    }
+  };
+  $("#tab").onclick = async (e) => {
+    if (e.target.dataset?.confirm) return put(e.target.dataset.confirm, e.target.dataset.value);
+    if (e.target.id === "dossier-suggest") {
+      e.target.disabled = true;
+      $("#dossier-status").innerHTML = `<span class="spinner"></span>Rapprochement des pièces…`;
+      try {
+        const result = await runJob(`/api/projects/${projectId}/dossier/suggest`, {method: "POST"});
+        showNotice(`${result.suggested} pièce(s) examinée(s) : confirme les suggestions.`);
+      } catch (error) { showError(error.message); }
+      return renderDossier();
+    }
+    if (e.target.id === "dossier-deposit") {
+      const warning = data.ready ? "" : `\n\nAttention : le dossier n'est pas prêt (${data.blockers.length} point(s)).`;
+      if (!confirm(`Confirmer que tu as déposé ton offre ? Le projet passera au statut « Soumis ».${warning}`)) return;
+      try { state.project = await api(`/api/projects/${projectId}/deposit`, {method: "POST"}); }
+      catch (error) { return showError(error.message); }
+      await loadProjects();
+      showNotice("Dépôt enregistré : bonne chance !");
+      renderProject();
+    }
+  };
 }
 
 // --- Veille des appels d'offres ----------------------------------------------------
