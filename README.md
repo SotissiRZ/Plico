@@ -4,7 +4,7 @@
 
 ## Déjà en place
 
-- **Dossier de réponse** : « Mes pièces » (documents permanents avec leurs dates), rapprochement de chaque pièce exigée (suggéré par l'IA, confirmé par l'utilisateur), validité vérifiée à la date limite, « prêt à déposer », export ZIP avec bordereau, dépôt déclaré par l'utilisateur
+- **Dossier de réponse** : « Mes pièces » (documents permanents avec leurs dates), rapprochement de chaque pièce exigée avec un ou plusieurs documents (suggéré par l'IA, confirmé par l'utilisateur), validité vérifiée à la date limite, « prêt à déposer », export ZIP avec bordereau, dépôt déclaré par l'utilisateur
 - **Veille des appels d'offres** : chaque matin, collecte des avis en ligne (Banque mondiale pour le Maroc et l'Afrique francophone ; Quotidien des marchés publics du Burkina Faso, lu par le modèle et vérifié page par page), puis tri selon « Mon entreprise » : note sur 100, raisons et points bloquants ; e-mail du matin avec les meilleurs avis ; « Créer le projet » depuis un avis (avis importé, fiche lancée, premières tâches)
 - **Prêt pour la production** : traitements longs (import, OCR, fiche) en arrière-plan par un worker, rappels d'échéances par e-mail, clé d'IA personnelle chiffrée (sans quota), image Docker, HTTPS automatique (Caddy), sauvegardes quotidiennes
 - **Comptes** : inscription sur invitation (bêta fermée), connexion par e-mail et mot de passe ; chaque utilisateur ne voit que ses projets et leurs données ; quotas par jour ; mot de passe oublié (lien par e-mail) ; suppression du compte et de toutes ses données
@@ -312,14 +312,13 @@ Ne sont **pas** collectés : le portail marocain des marchés publics et la Banq
 
 **Mes pièces** (barre latérale) : les documents permanents de l'entreprise (registre du commerce, statuts, attestations fiscale, sociale et judiciaire, agréments, attestations de bonne exécution, CV, états financiers, assurances, cautions, RIB), en PDF, image, Word ou Excel (20 Mo par pièce, 300 Mo par compte), avec leur date de délivrance et, s'il y a lieu, d'expiration. Ils sont rangés avec les PDF des projets (même volume Docker, mêmes sauvegardes), à part pour chaque compte ; la suppression du compte les efface.
 
-**Onglet Dossier** (projets où l'on répond) : pour chaque pièce de la checklist, ce qui la fournit : une pièce permanente, un document rédigé dans Plico, ou un fichier propre à ce marché (offre financière signée, caution…).
-- « Préparer avec l'IA » **suggère** les rapprochements ; seuls des identifiants réels sont retenus, et chaque suggestion reste « à confirmer » tant que l'utilisateur ne l'a pas validée ou changée. Pour une pièce sans document, le modèle dit quoi faire (« à demander à la banque », « à rédiger et signer »).
+**Onglet Dossier** (projets où l'on répond) : pour chaque pièce de la checklist, les documents qui la fournissent : pièces permanentes, documents rédigés dans Plico, fichiers propres à ce marché (offre financière signée, caution…). Une pièce peut en demander plusieurs : le nombre est lu dans l'exigence (« trois (03) attestations de bonne exécution », « les 3 derniers bilans », « deux CV ») et se corrige à la main. Chaque document est vérifié séparément ; la pièce n'est « fournie » que si le nombre de documents valables et confirmés est atteint, sinon elle est « incomplète » (« 2 sur 3 ») ou signale le document périmé.
+- « Préparer avec l'IA » **suggère** les rapprochements (plusieurs documents par pièce si besoin) ; une nouvelle suggestion ne touche jamais une pièce où l'utilisateur a déjà choisi ; seuls des identifiants réels sont retenus, et chaque suggestion reste « à confirmer » tant que l'utilisateur ne l'a pas validée ou changée. Pour une pièce sans document, le modèle dit quoi faire (« à demander à la banque », « à rédiger et signer »).
 - La **validité est calculée par le code** (`plico/dossier.py`) : « datant de moins d'un an », « de moins de trois (03) mois » est lu dans l'exigence ; la pièce doit être délivrée après la date limite moins cette durée, et ne pas expirer avant la date limite. Sinon : « plus valable au dépôt », avec la date qu'il faudrait.
 - **Prêt à déposer** quand toutes les pièces sont fournies, valables, confirmées, et toutes les tâches faites ; sinon la liste de ce qui bloque.
-- **Télécharger le dossier (ZIP)** : un bordereau des pièces (Word), puis les pièces numérotées dans l'ordre de la checklist (documents rédigés en Word, sans citations).
+- **Télécharger le dossier (ZIP)** : un bordereau des pièces (Word), puis les documents numérotés dans l'ordre de la checklist (02a, 02b… quand une pièce en a plusieurs ; documents rédigés en Word, sans citations).
 - **Marquer comme déposé** : l'utilisateur déclare son dépôt, le projet passe en « Soumis ». Plico ne dépose jamais lui-même : signature, cachet, originaux et mode de dépôt restent de sa responsabilité.
 - L'agent voit l'état du dossier (outil `consulter_suivi`) : « qu'est-ce qui manque à mon dossier ? ».
-- Limite actuelle : une pièce exigée reçoit un seul document (« trois attestations de bonne exécution » n'en reçoit qu'une).
 
 ## Production : choix techniques
 

@@ -114,7 +114,7 @@ needs_db = pytest.mark.skipif("TEST_DATABASE_URL" not in os.environ, reason="Pos
 def fresh_db():
     """Base de test vide, au schéma courant. Supprime TOUTES les tables de TEST_DATABASE_URL."""
     connection = connect(os.environ["TEST_DATABASE_URL"])
-    connection.execute("DROP TABLE IF EXISTS company_documents, notice_matches, notices, source_state, password_resets, reminder_log, jobs, usage_events, profiles, invitations, sessions, company_profile, "
+    connection.execute("DROP TABLE IF EXISTS task_providers, company_documents, notice_matches, notices, source_state, password_resets, reminder_log, jobs, usage_events, profiles, invitations, sessions, company_profile, "
                        "drafts, tasks, proposals, index_info, fiches, messages, conversations, chunks, documents, "
                        "projects, users, schema_migrations CASCADE")
     connection.commit()
@@ -157,7 +157,7 @@ def test_hybrid_search_reingest_and_project_isolation(sample_pdf):
 @needs_db
 def test_migration_moves_old_documents_into_a_project():
     with connect(os.environ["TEST_DATABASE_URL"]) as connection:
-        connection.execute("DROP TABLE IF EXISTS company_documents, notice_matches, notices, source_state, password_resets, reminder_log, jobs, usage_events, profiles, invitations, sessions, company_profile, "
+        connection.execute("DROP TABLE IF EXISTS task_providers, company_documents, notice_matches, notices, source_state, password_resets, reminder_log, jobs, usage_events, profiles, invitations, sessions, company_profile, "
                        "drafts, tasks, proposals, index_info, fiches, messages, conversations, chunks, documents, "
                        "projects, users, schema_migrations CASCADE")
         # Schéma d'avant les projets, avec un document déjà indexé.
@@ -167,7 +167,7 @@ def test_migration_moves_old_documents_into_a_project():
         )
         connection.commit()
 
-        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         projects = list_projects(connection)
         assert [p["name"] for p in projects] == ["Documents importés"]
         assert projects[0]["document_count"] == 1

@@ -334,7 +334,7 @@ def _record_decision(cursor, proposal: dict, decision: str | None, note: str | N
 # --- Suivi du projet -------------------------------------------------------------------
 
 _TASK_COLUMNS = ("id, project_id, kind, label, due_at, done, sources, proposal_id, created_at, done_at, "
-                 "company_document_id, draft_id, attachment_name, validity_months, match_note, matched_by")
+                 "validity_months, match_note, required_count")
 TASK_FIELDS = ("kind", "label", "due_at", "done")
 
 

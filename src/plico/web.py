@@ -170,9 +170,13 @@ class AiKey(BaseModel):
     api_key: str = Field(min_length=8, max_length=500)
 
 
-class PieceAssignment(BaseModel):
+class PieceProvider(BaseModel):
     company_document_id: int | None = None
     draft_id: int | None = None
+
+
+class PieceRequirement(BaseModel):
+    required_count: int | None = Field(default=None, ge=1, le=20)  # null : lu dans l'intitulé
     validity_months: int | None = Field(default=None, ge=1, le=120)
 
 
@@ -885,10 +889,18 @@ def create_app(
     def bid_dossier(project=Depends(project_or_404), connection=Depends(db)) -> dict:
         return {**dossier.readiness(connection, project), "status_labels": dossier.STATUS_LABELS}
 
-    @app.put("/api/tasks/{task_id}/piece")
-    def assign_piece(body: PieceAssignment, task=Depends(task_or_404), user=Depends(current_user),
-                     connection=Depends(db)) -> dict:
-        """Choix (ou confirmation) de l'utilisateur : ce qui fournit cette pièce."""
+    def provider_or_404(provider_id: int, user=Depends(current_user), connection=Depends(db)) -> dict:
+        provider = dossier.get_provider(connection, provider_id)
+        task = actions.get_task(connection, provider["task_id"]) if provider else None
+        owned(task, "Document introuvable", connection, user)
+        return {**provider, "project_id": task["project_id"]}
+
+    @app.post("/api/tasks/{task_id}/providers", status_code=201)
+    def add_piece_provider(body: PieceProvider, task=Depends(task_or_404), user=Depends(current_user),
+                           connection=Depends(db)) -> dict:
+        """L'utilisateur ajoute un document à une pièce exigée (une pièce peut en demander plusieurs)."""
+        if (body.company_document_id is None) == (body.draft_id is None):
+            raise HTTPException(422, "Choisis une pièce ou un document rédigé.")
         if body.company_document_id is not None:
             found = dossier.get_company_document(connection, body.company_document_id)
             if found is None or found["user_id"] != user["id"]:
@@ -897,17 +909,31 @@ def create_app(
             draft = actions.get_draft(connection, body.draft_id)
             if draft is None or draft["project_id"] != task["project_id"]:
                 raise HTTPException(404, "Document introuvable")
-        dossier.assign(connection, task["id"], body.company_document_id, body.draft_id,
-                       body.validity_months or task["validity_months"], "utilisateur")
+        provider_id = dossier.add_provider(connection, task["id"], body.company_document_id, body.draft_id)
+        return dossier.get_provider(connection, provider_id)
+
+    @app.delete("/api/providers/{provider_id}")
+    def remove_piece_provider(provider=Depends(provider_or_404), connection=Depends(db)) -> dict:
+        dossier.remove_provider(connection, pdf_dir, provider["project_id"], provider)
+        return {"deleted": provider["id"]}
+
+    @app.post("/api/providers/{provider_id}/confirm")
+    def confirm_piece_provider(provider=Depends(provider_or_404), connection=Depends(db)) -> dict:
+        """L'utilisateur confirme une suggestion de l'IA."""
+        dossier.confirm_provider(connection, provider["id"])
+        return dossier.get_provider(connection, provider["id"])
+
+    @app.put("/api/tasks/{task_id}/requirement")
+    def piece_requirement(body: PieceRequirement, task=Depends(task_or_404), connection=Depends(db)) -> dict:
+        """Correction à la main du nombre de documents exigés (ou de leur durée de validité)."""
+        dossier.set_required(connection, task["id"], body.required_count, body.validity_months)
         return actions.get_task(connection, task["id"])
 
-    @app.post("/api/tasks/{task_id}/attachment")
+    @app.post("/api/tasks/{task_id}/attachment", status_code=201)
     def attach_file(file: UploadFile, task=Depends(task_or_404), connection=Depends(db)) -> dict:
-        name = dossier.save_attachment(pdf_dir, task["project_id"], task["id"], file.filename or "fichier", file.file)
-        connection.execute("UPDATE tasks SET attachment_name = %s, company_document_id = NULL, draft_id = NULL, "
-                           "matched_by = 'utilisateur' WHERE id = %s", (name, task["id"]))
-        connection.commit()
-        return actions.get_task(connection, task["id"])
+        provider_id = dossier.save_attachment(connection, pdf_dir, task["project_id"], task["id"],
+                                              file.filename or "fichier", file.file)
+        return dossier.get_provider(connection, provider_id)
 
     @app.post("/api/projects/{project_id}/dossier/suggest")
     def suggest_dossier(project=Depends(project_or_404), user=Depends(current_user),

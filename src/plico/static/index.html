@@ -52,6 +52,14 @@
   .notice-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; font-size: 13px; }
   .notice-actions a { color: var(--accent); text-decoration: none; }
   .source-list { font-size: 12.5px; color: var(--muted); margin: 0; padding-left: 18px; }
+  .providers { min-width: 260px; }
+  .provider-chip { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; padding: 3px 6px;
+                   border: 1px solid var(--line); border-radius: 6px; margin-bottom: 4px; background: var(--panel); }
+  .provider-chip.a_confirmer { border-color: #c9d6f7; background: #f7f9ff; }
+  .provider-chip.expire { border-color: #f5c2c2; background: #fdf3f3; }
+  .provider-chip span:first-child { flex: 1; min-width: 0; }
+  .providers select { width: 100%; font-size: 13px; }
+  .count-input { width: 54px; padding: 3px 6px; }
   /* --- Comptes : écran de connexion, bloc du compte, fenêtres --- */
   .auth { position: fixed; inset: 0; z-index: 200; background: var(--bg); display: grid; place-items: center; padding: 16px; }
   .auth[hidden] { display: none; }
@@ -2046,13 +2054,14 @@ async function renderPieces() {
   };
 }
 
-// --- Onglet Dossier : chaque pièce exigée, ce qui la fournit, et « prêt à déposer » ----------
+// --- Onglet Dossier : chaque pièce exigée, ses documents, et « prêt à déposer » ---------------
+// Une pièce peut demander plusieurs documents (« trois attestations ») : chacun est vérifié.
 const PIECE_STATUS_CLASS = {fourni: "eval-favorable", a_confirmer: "kind-piece", expire: "late",
-                            a_verifier: "due-near", manquant: "late"};
+                            a_verifier: "due-near", incomplet: "due-near", manquant: "late"};
 
 async function renderDossier() {
   const project = state.project, projectId = project.id;
-  $("#tab").innerHTML = `<div class="col"><p class="muted"><span class="spinner"></span>Chargement…</p></div>`;
+  if (!$("#tab .dossier")) $("#tab").innerHTML = `<div class="col"><p class="muted"><span class="spinner"></span>Chargement…</p></div>`;
   let data, pieces, drafts;
   try {
     [data, pieces, drafts] = await Promise.all([api(`/api/projects/${projectId}/dossier`),
@@ -2063,29 +2072,36 @@ async function renderDossier() {
   }
   if (state.project?.id !== projectId || state.tab !== "dossier") return;
   const L = data.status_labels;
-  const choices = (piece) => {
-    const current = piece.provider ? `${piece.provider.type}:${piece.provider.id ?? ""}` : "";
-    const option = (value, label) => `<option value="${value}" ${value === current ? "selected" : ""}>${esc(label)}</option>`;
-    return `<select data-assign="${piece.task_id}" aria-label="Ce qui fournit cette pièce">
-      ${option("", "— Choisir —")}
+  const chip = (item) => `<div class="provider-chip ${item.status}">
+      <span>${{piece: "📄", document: "✍", fichier: "📎"}[item.type] || ""} ${esc(item.label)}</span>
+      ${item.status !== "fourni" ? `<span class="badge ${PIECE_STATUS_CLASS[item.status]}" title="${esc(item.why)}">${esc(L[item.status])}</span>` : ""}
+      ${item.matched_by === "ia" ? `<button class="compact" data-confirm="${item.id}">Confirmer</button>` : ""}
+      <button class="remove" data-remove-provider="${item.id}" title="Retirer" aria-label="Retirer">✕</button></div>`;
+  const adder = (piece) => {
+    const used = new Set(piece.providers.map((p) => `${p.type}:${p.ref}`));
+    const option = (value, label) => used.has(value) ? "" : `<option value="${value}">${esc(label)}</option>`;
+    return `<select data-add="${piece.task_id}" aria-label="Ajouter un document">
+      <option value="">+ Ajouter…</option>
       ${pieces.documents.length ? `<optgroup label="Mes pièces">${pieces.documents.map((d) =>
         option(`piece:${d.id}`, `${d.label}${d.issued_on ? ` (${shortDate(d.issued_on)})` : ""}`)).join("")}</optgroup>` : ""}
       ${drafts.length ? `<optgroup label="Documents rédigés">${drafts.map((d) => option(`document:${d.id}`, d.title)).join("")}</optgroup>` : ""}
-      ${piece.provider?.type === "fichier" ? option("fichier:", `Fichier : ${piece.provider.label}`) : ""}
       <option value="upload">Fichier propre à ce marché…</option></select>
       <input type="file" hidden data-upload="${piece.task_id}" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xlsx">`;
   };
   const rows = data.pieces.map((p, i) => `<tr>
       <td>${i + 1}</td>
       <td><b>${esc(p.label)}</b> ${sourceLinks(p.sources)}
-        ${p.validity_months ? `<div class="muted" style="font-size:12px">Doit dater de moins de ${p.validity_months} mois au dépôt</div>` : ""}</td>
-      <td>${choices(p)}</td>
+        ${p.validity_months ? `<div class="muted" style="font-size:12px">Doit dater de moins de ${p.validity_months} mois au dépôt</div>` : ""}
+        ${p.note && !p.providers.length ? `<div class="muted" style="font-size:12px">${esc(p.note)}</div>` : ""}</td>
+      <td class="providers">${p.providers.map(chip).join("")}${adder(p)}</td>
+      <td style="white-space:nowrap"><input type="number" min="1" max="20" value="${p.required}" data-required="${p.task_id}"
+          aria-label="Nombre de documents exigés" title="Nombre de documents exigés (corrigeable)" class="count-input">
+        <span class="muted">exigé(s) · ${p.provided} ok</span></td>
       <td><span class="badge ${PIECE_STATUS_CLASS[p.status]}">${esc(L[p.status])}</span>
-        ${p.why ? `<div class="muted" style="font-size:12px">${esc(p.why)}</div>` : ""}
-        ${p.status === "a_confirmer" ? `<button class="compact" data-confirm="${p.task_id}" data-value="${p.provider.type}:${p.provider.id}">Confirmer</button>` : ""}</td>
+        ${p.why ? `<div class="muted" style="font-size:12px">${esc(p.why)}</div>` : ""}</td>
     </tr>`).join("");
   const submitted = data.submitted_at ? `<p class="ok" style="margin:0"><b>✓ Déposé le ${esc(formatDate(data.submitted_at))}</b></p>` : "";
-  $("#tab").innerHTML = `<div class="col wide">
+  $("#tab").innerHTML = `<div class="col wide dossier">
     <div class="panel ${data.ready ? "proposal validee" : ""}">
       ${submitted || (data.ready ? `<p class="ok" style="margin:0"><b>✓ Prêt à déposer</b> : toutes les pièces sont fournies, valables à la date limite et confirmées.</p>`
         : `<p style="margin:0"><b>Pas encore prêt</b> <span class="muted">· ${data.blockers.length} point(s)</span></p>
@@ -2101,31 +2117,35 @@ async function renderDossier() {
         <a href="#/pieces">Mes pièces</a>.</p>
     </div>
     ${data.pieces.length ? `<div class="table-scroll"><table class="gonogo"><thead><tr><th>N°</th><th>Pièce exigée</th>
-      <th>Fournie par</th><th>État</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      <th>Documents fournis</th><th>Nombre</th><th>État</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : `<p class="muted">Aucune pièce dans la checklist : fais-la préparer dans l'onglet <a href="#/p/${projectId}/suivi">Suivi</a>.</p>`}
   </div>`;
-  const put = async (taskId, value) => {
-    const [type, id] = value.split(":");
-    const body = {company_document_id: type === "piece" ? Number(id) : null, draft_id: type === "document" ? Number(id) : null};
-    try { await api(`/api/tasks/${taskId}/piece`, {method: "PUT", json: body}); } catch (error) { showError(error.message); }
+  const call = async (path, options) => {
+    try { await api(path, options); } catch (error) { showError(error.message); }
     renderDossier();
   };
   $("#tab").onchange = async (e) => {
-    if (e.target.dataset.assign) {
-      if (e.target.value === "upload") return $(`input[data-upload="${e.target.dataset.assign}"]`).click();
-      if (e.target.value.startsWith("fichier:")) return;
-      return put(e.target.dataset.assign, e.target.value);
+    const target = e.target, data = target.dataset;
+    if (data.add) {
+      if (target.value === "upload") return $(`input[data-upload="${data.add}"]`).click();
+      const [type, id] = target.value.split(":");
+      if (!id) return;
+      return call(`/api/tasks/${data.add}/providers`, {method: "POST", json: type === "piece"
+        ? {company_document_id: Number(id)} : {draft_id: Number(id)}});
     }
-    if (e.target.dataset.upload && e.target.files[0]) {
+    if (data.upload && target.files[0]) {
       const form = new FormData();
-      form.append("file", e.target.files[0]);
-      try { await api(`/api/tasks/${e.target.dataset.upload}/attachment`, {method: "POST", body: form}); showNotice("Fichier ajouté."); }
-      catch (error) { showError(error.message); }
-      renderDossier();
+      form.append("file", target.files[0]);
+      return call(`/api/tasks/${data.upload}/attachment`, {method: "POST", body: form});
+    }
+    if (data.required) {
+      return call(`/api/tasks/${data.required}/requirement`, {method: "PUT", json: {required_count: Number(target.value) || null}});
     }
   };
   $("#tab").onclick = async (e) => {
-    if (e.target.dataset?.confirm) return put(e.target.dataset.confirm, e.target.dataset.value);
+    const data = e.target.dataset || {};
+    if (data.confirm) return call(`/api/providers/${data.confirm}/confirm`, {method: "POST"});
+    if (data.removeProvider) return call(`/api/providers/${data.removeProvider}`, {method: "DELETE"});
     if (e.target.id === "dossier-suggest") {
       e.target.disabled = true;
       $("#dossier-status").innerHTML = `<span class="spinner"></span>Rapprochement des pièces…`;
@@ -2136,7 +2156,8 @@ async function renderDossier() {
       return renderDossier();
     }
     if (e.target.id === "dossier-deposit") {
-      const warning = data.ready ? "" : `\n\nAttention : le dossier n'est pas prêt (${data.blockers.length} point(s)).`;
+      const warning = (await api(`/api/projects/${projectId}/dossier`)).ready ? ""
+        : "\n\nAttention : le dossier n'est pas prêt.";
       if (!confirm(`Confirmer que tu as déposé ton offre ? Le projet passera au statut « Soumis ».${warning}`)) return;
       try { state.project = await api(`/api/projects/${projectId}/deposit`, {method: "POST"}); }
       catch (error) { return showError(error.message); }

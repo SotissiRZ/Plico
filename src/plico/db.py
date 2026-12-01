@@ -408,6 +408,36 @@ ALTER TABLE projects ADD COLUMN submitted_at TIMESTAMPTZ;
 """
 
 
+MIGRATION_15_SEVERAL_DOCUMENTS_PER_PIECE = """
+-- Une pièce exigée peut demander plusieurs documents (« trois attestations de bonne exécution ») :
+-- une ligne par document fourni, au lieu d'une seule colonne par tâche.
+CREATE TABLE task_providers (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    company_document_id BIGINT REFERENCES company_documents(id) ON DELETE CASCADE,
+    draft_id BIGINT REFERENCES drafts(id) ON DELETE CASCADE,
+    attachment_name TEXT,  -- fichier propre à ce marché
+    matched_by TEXT NOT NULL DEFAULT 'utilisateur' CHECK (matched_by IN ('ia', 'utilisateur')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (num_nonnulls(company_document_id, draft_id, attachment_name) = 1)
+);
+CREATE INDEX task_providers_task_idx ON task_providers (task_id, id);
+-- Les choix déjà faits sont repris (un seul par tâche jusqu'ici).
+INSERT INTO task_providers (task_id, company_document_id, draft_id, attachment_name, matched_by)
+SELECT id, company_document_id,
+       CASE WHEN company_document_id IS NULL THEN draft_id END,
+       CASE WHEN company_document_id IS NULL AND draft_id IS NULL THEN attachment_name END,
+       coalesce(matched_by, 'utilisateur')
+FROM tasks WHERE company_document_id IS NOT NULL OR draft_id IS NOT NULL OR attachment_name IS NOT NULL;
+ALTER TABLE tasks DROP COLUMN company_document_id;
+ALTER TABLE tasks DROP COLUMN draft_id;
+ALTER TABLE tasks DROP COLUMN attachment_name;
+ALTER TABLE tasks DROP COLUMN matched_by;
+-- Nombre de documents exigés, s'il est corrigé à la main (sinon : lu dans l'intitulé).
+ALTER TABLE tasks ADD COLUMN required_count INT CHECK (required_count BETWEEN 1 AND 20);
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -425,6 +455,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (12, _migration_12(dimension)),
         (13, MIGRATION_13_WATCH_DIGEST_AND_PROJECTS),
         (14, MIGRATION_14_BID_DOSSIER),
+        (15, MIGRATION_15_SEVERAL_DOCUMENTS_PER_PIECE),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("
