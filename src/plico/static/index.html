@@ -185,6 +185,43 @@
   details.agent-box > summary { margin: 0; color: var(--muted); }
   details.agent-box > summary:hover { color: var(--accent); }
   details.agent-box .agent-steps { margin-bottom: 4px; }
+  /* --- Actions : propositions à valider et suivi du projet --- */
+  .proposal { border: 1px solid #c9d6f7; background: #f7f9ff; border-radius: var(--radius); padding: 12px 14px; }
+  .proposal.validee { border-color: #bfe0cc; background: #f3faf6; }
+  .proposal.refusee { border-color: var(--line); background: #fafafa; opacity: .75; }
+  .proposal-head { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: baseline; }
+  .proposal-head .muted { font-size: 12.5px; }
+  .proposal ul, .task-list { list-style: none; margin: 10px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .proposal li label, .task-list li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 14px;
+                                      padding: 4px 2px; cursor: pointer; }
+  .proposal input[type=checkbox], .task-list input[type=checkbox] { width: auto; margin: 0; align-self: center; }
+  .proposal .item-label, .task-list .item-label { flex: 1 1 220px; }
+  .item-due { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+  .item-src { font-size: 12px; color: var(--accent); text-decoration: none; white-space: nowrap; }
+  .mark { font-size: 12.5px; cursor: help; } .mark.ok { color: var(--ok); } .mark.warn, .mark.uncited { color: var(--warn); }
+  .badge.kind-piece { background: #eef4ff; color: #2457d6; } .badge.kind-echeance { background: #fff3dc; color: var(--warn); }
+  .badge.kind-tache { background: #f1f2f5; color: var(--muted); }
+  .badge.late { background: #fde4e4; color: var(--danger); border-color: #f5c2c2; }
+  .badge.to-validate { background: #e8eefc; color: var(--accent); border-color: #c9d6f7; }
+  .proposal-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; }
+  .task-list li.done .item-label { text-decoration: line-through; color: var(--muted); }
+  .task-list .remove { border: none; background: none; color: var(--muted); padding: 0 4px; }
+  .task-list .remove:hover { color: var(--danger); }
+  .suivi-section h3 { font-size: 14px; margin: 18px 0 2px; display: flex; gap: 8px; align-items: baseline; }
+  .suivi-section h3 .muted { font-weight: 400; font-size: 12.5px; }
+  .progress { height: 6px; background: var(--line); border-radius: 999px; overflow: hidden; margin: 8px 0 4px; }
+  .progress span { display: block; height: 100%; background: var(--ok); }
+  .add-task { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
+  .add-task select { width: auto; } .add-task input[name=label] { flex: 1 1 240px; width: auto; }
+  .add-task input[type=datetime-local] { width: auto; }
+  .tab-count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 5px; border-radius: 999px;
+               background: var(--line); color: var(--muted); font-size: 11px; text-align: center; }
+  .tab-count.alert { background: var(--accent); color: #fff; }
+  .upcoming { text-align: left; max-width: 640px; margin: 28px auto 0; }
+  .upcoming li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 6px 0;
+                 border-bottom: 1px solid var(--line); font-size: 14px; }
+  .upcoming li a { color: var(--accent); text-decoration: none; font-size: 13px; margin-left: auto; }
+  .toast.notice { background: #eef8f2; border-color: #bfe0cc; color: var(--ok); }
   /* Pied de réponse : une seule ligne (sources à gauche, vérification à droite). */
   details.sources { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
   details.sources > summary { list-style: none; display: flex; align-items: center; gap: 10px; margin: 0;
@@ -398,7 +435,9 @@ const state = {meta: null, projects: [], project: null, documents: [], tab: "que
                // Conversation ouverte : undefined = pas encore choisie, null = nouvelle.
                conversationId: undefined, conversations: [], messages: [],
                // Fiche : celle du projet ouvert, et les générations en cours (par projet).
-               fiche: undefined, labels: {}, ficheJobs: {}, ficheErrors: {}, ficheApplied: null};
+               fiche: undefined, labels: {}, ficheJobs: {}, ficheErrors: {}, ficheApplied: null,
+               // Propositions de l'agent connues (statut à jour), et question à envoyer à l'ouverture.
+               proposals: {}, pendingQuestion: null};
 
 async function api(path, options = {}) {
   if (options.json !== undefined) {
@@ -456,10 +495,13 @@ async function streamApi(path, json, onEvent) {
   return answer;
 }
 
+// Succès d'une action (tâches ajoutées…) : notification verte qui disparaît seule.
+function showNotice(message) { showError(message, "notice"); }
+
 // Erreur d'une action ponctuelle (supprimer, enregistrer…) : notification qui disparaît seule.
-function showError(message) {
+function showError(message, kind = "") {
   const toast = document.createElement("div");
-  toast.className = "toast";
+  toast.className = `toast ${kind}`;
   toast.innerHTML = `${esc(message)}<button aria-label="Fermer">✕</button>`;
   toast.querySelector("button").onclick = () => toast.remove();
   $("#toasts").append(toast);
@@ -472,6 +514,11 @@ window.addEventListener("error", (e) => showError(`Erreur dans la page : ${e.mes
 // --- Dates ------------------------------------------------------------------
 function formatDate(iso) {
   return new Date(iso).toLocaleString("fr-FR", {dateStyle: "long", timeStyle: "short"});
+}
+// Échéance d'une tâche : la date seule quand aucune heure n'est donnée (minuit).
+function formatDue(iso) {
+  const d = new Date(iso);
+  return d.getHours() || d.getMinutes() ? formatDate(iso) : d.toLocaleDateString("fr-FR", {dateStyle: "long"});
 }
 function deadlineBadge(iso) {
   if (!iso) return "";
@@ -489,7 +536,7 @@ function toLocalInput(iso) {  // ISO -> valeur pour <input type="datetime-local"
 
 // --- Navigation : #/p/12 ou #/p/12/documents -----------------------------------
 function route() {
-  const match = location.hash.match(/^#\/p\/(\d+)(?:\/(documents|questions))?/);
+  const match = location.hash.match(/^#\/p\/(\d+)(?:\/(documents|questions|suivi))?/);
   return match ? {id: Number(match[1]), tab: match[2] || null} : {id: null, tab: null};
 }
 window.addEventListener("hashchange", render);
@@ -512,7 +559,8 @@ function renderProjectList() {
           <span class="badge role-${p.role}">${ROLE_SHORT[p.role]}</span>
           ${p.market_type ? `<span class="badge">${p.market_type === "prive" ? "Privé" : "Public"}</span>` : ""}
           <span>${esc(STATUS_LABELS[p.status] || p.status)}</span>
-          ${deadlineBadge(p.deadline)}
+          ${deadlineBadge(p.next_due && (!p.deadline || new Date(p.next_due) < new Date(p.deadline)) ? p.next_due : p.deadline)}
+          ${p.pending_proposals ? `<span class="badge to-validate" title="Propositions de l'agent à valider">À valider</span>` : ""}
         </span>
       </a></li>`).join("")
     : `<li class="muted" style="padding:8px">${state.projects.length ? "Aucun projet ne correspond." : "Aucun projet pour l'instant."}</li>`;
@@ -553,7 +601,20 @@ function renderHome() {
       <div><b>1. Crée un projet</b><span class="muted">Un par appel d'offres, que tu y répondes ou que tu le publies.</span></div>
       <div><b>2. Ajoute les PDF</b><span class="muted">Glisse le dossier : texte et pages scannées sont lus et indexés.</span></div>
       <div><b>3. Pose tes questions</b><span class="muted">Chaque réponse cite le document et la page, chiffres vérifiés.</span></div>
-    </div></div></div>`;
+    </div><div id="upcoming"></div></div></div>`;
+  if (hasProjects) renderUpcoming();
+}
+
+// Rappels : échéances en retard ou dans les 30 prochains jours, tous projets confondus.
+async function renderUpcoming() {
+  let items;
+  try { items = await api("/api/upcoming?days=30"); } catch { return; }  // l'accueil reste utilisable
+  const box = $("#upcoming");
+  if (!box || !items.length) return;
+  box.innerHTML = `<div class="upcoming panel"><h2>Échéances · 30 prochains jours</h2><ul class="task-list">
+    ${items.map((t) => `<li><span class="item-due">${esc(formatDue(t.due_at))}</span> ${dueBadge(t.due_at, false)}
+      <span class="item-label">${esc(t.label)}</span>
+      <a href="#/p/${t.project_id}/suivi">${esc(t.project_name)}</a></li>`).join("")}</ul></div>`;
 }
 
 function renderProject() {
@@ -581,6 +642,7 @@ function renderProject() {
       <nav class="tabs">
         <a href="#/p/${p.id}" class="${state.tab === "fiche" ? "on" : ""}">Fiche</a>
         <a href="#/p/${p.id}/questions" class="${state.tab === "questions" ? "on" : ""}">Questions</a>
+        <a href="#/p/${p.id}/suivi" id="tab-suivi" class="${state.tab === "suivi" ? "on" : ""}">${suiviTabLabel(p)}</a>
         <a href="#/p/${p.id}/documents" class="${state.tab === "documents" ? "on" : ""}">Documents (${state.documents.length})</a>
         <div class="tab-tools" id="tab-tools"></div>
       </nav>
@@ -588,7 +650,7 @@ function renderProject() {
     <section id="tab" class="tab-body"></section>`;
   $("#status").addEventListener("change", (e) => updateProject({status: e.target.value}));
   $("#edit-project").addEventListener("click", () => openProjectDialog(p));
-  ({documents: renderDocuments, questions: renderQuestions, fiche: renderFiche})[state.tab]();
+  ({documents: renderDocuments, questions: renderQuestions, fiche: renderFiche, suivi: renderSuivi})[state.tab]();
 }
 
 async function updateProject(fields) {
@@ -1104,7 +1166,14 @@ function renderQuestions() {
     card.classList.add("flash");
     setTimeout(() => card.classList.remove("flash"), 1200);
   });
-  loadConversation();
+  loadConversation().then(() => {
+    // Demande préparée ailleurs (bouton « Préparer avec l'agent » de l'onglet Suivi).
+    if (state.pendingQuestion && $("#question")) {
+      const question = state.pendingQuestion;
+      state.pendingQuestion = null;
+      send(question);
+    }
+  });
   $("#question").focus();
 }
 
@@ -1121,6 +1190,10 @@ async function loadConversation() {
     if (!state.conversations.some((c) => c.id === state.conversationId)) state.conversationId = null;
     state.messages = state.conversationId
       ? (await api(`/api/conversations/${state.conversationId}`)).messages : [];
+    // Les réponses gardent la proposition telle que faite ; son statut actuel vient du serveur.
+    if (state.messages.some((m) => m.payload?.proposals?.length)) {
+      (await api(`/api/projects/${projectId}/proposals`)).forEach((p) => { state.proposals[p.id] = p; });
+    }
   } catch (error) {
     showError(error.message);
     state.messages = [];
@@ -1164,7 +1237,7 @@ function renderThread() {
 function replyHtml(question, r, open) {
   const understood = r.standalone && r.standalone !== question
     ? `<div class="understood">Compris comme : « ${esc(r.standalone)} »</div>` : "";
-  if (r.mode === "agent") return renderAgentSteps(r.steps || []) + renderAsk(r);
+  if (r.mode === "agent") return renderAgentSteps(r.steps || []) + renderAsk(r) + (r.proposals || []).map(proposalCard).join("");
   return understood + (r.mode === "search" ? renderSearch(r, open) : renderAsk(r));
 }
 
@@ -1182,9 +1255,187 @@ function renderAgentSteps(steps) {
   const plural = (n, one, many) => n ? `${n} ${n > 1 ? many : one}` : "";
   const parts = [plural(count("rechercher"), "recherche", "recherches"), plural(count("lire_page"), "page lue", "pages lues"),
                  plural(count("consulter_fiche"), "lecture de la fiche", "lectures de la fiche"),
-                 plural(count("calculer") + count("compter_jours"), "calcul", "calculs")].filter(Boolean);
+                 plural(count("calculer") + count("compter_jours"), "calcul", "calculs"),
+                 plural(count("proposer_taches"), "proposition", "propositions")].filter(Boolean);
   return `<details class="agent-box"><summary>Démarche de l'agent : ${parts.join(" · ") || `${steps.length} étapes`}</summary>
     <ol class="agent-steps">${steps.map(stepItem).join("")}</ol></details>`;
+}
+
+// --- Actions : l'agent propose, l'utilisateur valide -----------------------------
+// Une proposition s'affiche sous la réponse de l'agent et dans l'onglet Suivi. Rien n'est
+// ajouté au suivi avant le clic « Ajouter » : c'est la validation humaine.
+const KIND_SHORT = {piece: "Pièce", echeance: "Échéance", tache: "Tâche"};
+const MARKS = {
+  ok: ["ok", "✓", () => "Date ou chiffre vérifié dans le passage cité"],
+  warn: ["warn", "⚠", (it) => `À vérifier : ${it.problems.join(", ")} introuvable dans le passage cité`],
+  uncited: ["uncited", "?", () => "Sans source : l'agent n'a cité aucun passage"],
+};
+
+function sourceLinks(sources) {
+  return (sources || []).map((s) => s.document_id
+    ? `<a class="item-src" href="/api/documents/${s.document_id}/file#page=${s.page}" target="_blank"
+         title="${esc(s.content)}">${esc(s.filename)} p. ${s.page} ↗</a>`
+    : `<span class="item-src" title="${esc(s.content)}">${esc(s.filename)}</span>`).join(" ");
+}
+
+function itemMark(item) {
+  const mark = MARKS[item.status];
+  return mark ? `<span class="mark ${mark[0]}" title="${esc(mark[2](item))}">${mark[1]}</span>` : "";
+}
+
+function proposalCard(snapshot) {
+  const p = state.proposals[snapshot.id] || snapshot;  // statut à jour s'il est connu
+  const status = p.status || "en_attente", pending = status === "en_attente";
+  const kept = (i) => pending || status === "validee" && (p.accepted || []).includes(i);
+  const items = p.items.map((it, i) => `<li><label>
+      <input type="checkbox" data-item="${i}" ${kept(i) ? "checked" : ""} ${pending ? "" : "disabled"}>
+      <span class="badge kind-${it.kind}">${KIND_SHORT[it.kind]}</span>
+      <span class="item-label">${esc(it.label)}</span>
+      ${it.due_at ? `<span class="item-due">${esc(formatDue(it.due_at))}</span>` : ""}
+      ${itemMark(it)} ${sourceLinks(it.sources)}</label></li>`).join("");
+  const footer = pending
+    ? `<button class="primary" data-accept="${p.id}">Ajouter au suivi (<span class="n">${p.items.length}</span>)</button>
+       <button data-reject="${p.id}">Refuser</button>
+       <span class="muted">Décoche ce que tu ne veux pas garder.</span>`
+    : status === "validee"
+      ? `<span class="ok">✓ Validée : ${(p.accepted || []).length} élément(s) retenu(s)</span>
+         <a href="#/p/${p.project_id ?? state.project?.id}/suivi">Voir le suivi</a>`
+      : `<span class="muted">✕ Refusée : rien n'a été ajouté</span>`;
+  return `<div class="proposal ${status}" data-proposal="${p.id}">
+    <div class="proposal-head"><b>${pending ? "À valider : " : ""}${esc(p.title)}</b>
+      <span class="muted">Proposé par l'agent${pending ? " — rien n'est ajouté sans ton accord" : ""}</span></div>
+    <ul>${items}</ul><div class="proposal-actions">${footer}</div></div>`;
+}
+
+// Un seul gestionnaire pour toutes les cartes (réponses de l'agent comme onglet Suivi).
+document.addEventListener("change", (e) => {
+  const card = e.target.closest?.(".proposal");
+  if (!card || !e.target.dataset.item) return;
+  const n = card.querySelectorAll("input[data-item]:checked").length;
+  card.querySelector(".n").textContent = n;
+  card.querySelector("[data-accept]").disabled = n === 0;
+});
+document.addEventListener("click", async (e) => {
+  const button = e.target.closest?.("[data-accept], [data-reject]");
+  if (!button) return;
+  const card = button.closest(".proposal"), id = Number(card.dataset.proposal);
+  const accept = Boolean(button.dataset.accept);
+  const items = [...card.querySelectorAll("input[data-item]:checked")].map((c) => Number(c.dataset.item));
+  card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  try {
+    const result = await api(`/api/proposals/${id}/${accept ? "accept" : "reject"}`,
+                             {method: "POST", json: accept ? {items} : undefined});
+    state.proposals[id] = result.proposal;
+    if (accept) showNotice(`${result.added} élément(s) ajouté(s) au suivi`
+      + (result.duplicates.length ? ` (${result.duplicates.length} déjà présent(s), ignoré(s))` : ""));
+    await refreshProjectCounts();
+    if (state.tab === "suivi") renderSuivi();
+    else document.querySelectorAll(`.proposal[data-proposal="${id}"]`).forEach((c) => { c.outerHTML = proposalCard({id}); });
+  } catch (error) {
+    showError(error.message);
+    card.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+  }
+});
+
+// Compteurs (onglet Suivi, liste des projets) après une validation ou une tâche cochée.
+async function refreshProjectCounts() {
+  if (!state.project) return;
+  try {
+    state.project = await api(`/api/projects/${state.project.id}`);
+    await loadProjects();
+    const tab = $("#tab-suivi");
+    if (tab) tab.innerHTML = suiviTabLabel(state.project);
+  } catch (error) { showError(error.message); }
+}
+
+function suiviTabLabel(p) {
+  return "Suivi" + (p.pending_proposals ? `<span class="tab-count alert" title="Propositions à valider">${p.pending_proposals}</span>`
+    : p.open_tasks ? `<span class="tab-count" title="Restant à faire">${p.open_tasks}</span>` : "");
+}
+
+function dueBadge(iso, done) {
+  if (!iso || done) return "";
+  return new Date(iso) < new Date() ? `<span class="badge late">en retard</span>` : deadlineBadge(iso);
+}
+
+// --- Onglet Suivi : échéancier, pièces à fournir, tâches ---------------------------
+const PREPARE_REQUEST = "Prépare la checklist des pièces à fournir et l'échéancier du dossier (date limite de dépôt, "
+  + "visite des lieux, date limite des questions…), puis propose de les ajouter au suivi.";
+
+async function renderSuivi() {
+  const projectId = state.project.id;
+  if (!$("#tab .suivi")) $("#tab").innerHTML = `<div class="col"><p class="muted"><span class="spinner"></span>Chargement…</p></div>`;
+  let tasks, proposals;
+  try {
+    [tasks, proposals] = await Promise.all([api(`/api/projects/${projectId}/tasks`),
+                                            api(`/api/projects/${projectId}/proposals`)]);
+  } catch (error) {
+    $("#tab").innerHTML = `<div class="col"><div class="error-box">${esc(error.message)}</div></div>`;
+    return;
+  }
+  if (state.project?.id !== projectId || state.tab !== "suivi") return;
+  proposals.forEach((p) => { state.proposals[p.id] = p; });
+  const pending = proposals.filter((p) => p.status === "en_attente");
+  const done = tasks.filter((t) => t.done).length;
+  const row = (t) => `<li class="${t.done ? "done" : ""}">
+      <input type="checkbox" data-done="${t.id}" ${t.done ? "checked" : ""} aria-label="Fait">
+      <span class="item-label">${esc(t.label)}</span>
+      ${t.due_at ? `<span class="item-due">${esc(formatDue(t.due_at))}</span> ${dueBadge(t.due_at, t.done)}` : ""}
+      ${sourceLinks(t.sources)}
+      <button class="remove" data-remove="${t.id}" title="Supprimer" aria-label="Supprimer">✕</button></li>`;
+  const section = (kind, title, hint) => {
+    const list = tasks.filter((t) => t.kind === kind);
+    if (!list.length) return "";
+    return `<section class="suivi-section"><h3>${title}
+      <span class="muted">${list.filter((t) => t.done).length}/${list.length} · ${hint}</span></h3>
+      <ul class="task-list">${list.map(row).join("")}</ul></section>`;
+  };
+  $("#tab").innerHTML = `<div class="col suivi">
+    ${pending.map((p) => proposalCard(p)).join("")}
+    <div class="panel" style="margin-top:${pending.length ? 16 : 0}px">
+      ${tasks.length ? `<h2>Suivi du projet · ${done}/${tasks.length} fait</h2>
+        <div class="progress"><span style="width:${Math.round(100 * done / tasks.length)}%"></span></div>
+        ${section("echeance", "Échéancier", "par date")}
+        ${section("piece", "Pièces à fournir", "coche ce qui est prêt")}
+        ${section("tache", "Autres tâches", "à faire")}`
+      : `<p style="margin-top:0">Le suivi est vide. L'agent peut lire le dossier et te <b>proposer</b> la checklist
+           des pièces et l'échéancier ; tu choisis ensuite ce que tu gardes.</p>
+         <button class="primary" id="prepare">Préparer avec l'agent</button>`}
+      <form class="add-task" id="add-task">
+        <select name="kind">${Object.entries(KIND_SHORT).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select>
+        <input name="label" placeholder="Ajouter à la main : pièce, échéance ou tâche…" maxlength="300" required>
+        <input name="due_at" type="datetime-local" aria-label="Date (facultative, obligatoire pour une échéance)">
+        <button type="submit">Ajouter</button>
+      </form>
+    </div></div>`;
+  $("#prepare")?.addEventListener("click", () => {
+    state.mode = "agent";
+    state.conversationId = null; state.messages = [];
+    state.pendingQuestion = PREPARE_REQUEST;  // envoyée dès que l'onglet Questions est prêt
+    location.hash = `#/p/${projectId}/questions`;
+  });
+  $("#add-task").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target));
+    try {
+      await api(`/api/projects/${projectId}/tasks`, {method: "POST", json: {
+        kind: data.kind, label: data.label.trim(), due_at: data.due_at ? new Date(data.due_at).toISOString() : null}});
+    } catch (error) { return showError(error.message); }
+    await refreshProjectCounts(); renderSuivi();
+  });
+  $("#tab").onchange = async (e) => {
+    const id = e.target.dataset?.done;
+    if (!id) return;
+    try { await api(`/api/tasks/${id}`, {method: "PATCH", json: {done: e.target.checked}}); }
+    catch (error) { showError(error.message); }
+    await refreshProjectCounts(); renderSuivi();
+  };
+  $("#tab").onclick = async (e) => {
+    const id = e.target.dataset?.remove;
+    if (!id || !confirm("Supprimer cet élément du suivi ?")) return;
+    try { await api(`/api/tasks/${id}`, {method: "DELETE"}); } catch (error) { showError(error.message); }
+    await refreshProjectCounts(); renderSuivi();
+  };
 }
 
 async function send(text) {
@@ -1232,6 +1483,7 @@ async function send(text) {
     turn.innerHTML = `<div class="bubble">${esc(query)}</div>` + replyHtml(query, r, true);
     try { state.conversations = await api(`/api/projects/${projectId}/conversations`); } catch {}
     if ($("#conv-select")) renderConversationBar();
+    if (r.proposals?.length) refreshProjectCounts();  // badge « à valider » de l'onglet Suivi
   } catch (error) {
     turn.querySelector(".pending").outerHTML = `<div class="error-box">${esc(error.message)}<br>`
       + `<span class="muted">Cette question n'a pas été enregistrée : tu peux la renvoyer.</span></div>`;

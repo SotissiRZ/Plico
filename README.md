@@ -16,6 +16,7 @@
 - Marchés publics et privés : appels d'offres, consultations, demandes de prix ou de devis ; le type de marché est choisi ou détecté dans les documents
 - Fiche de synthèse automatique : date limite, montants, lots ou prestations, pièces à fournir, critères, conditions de paiement, garanties, contact, points d'attention ; chaque champ cité et vérifié, et la date limite, la référence et le maître d'ouvrage complètent le projet
 - **Agent** : le modèle mène lui-même sa recherche avec des outils (rechercher, lire une page, consulter la fiche, calculer, compter des jours), plusieurs fois si besoin, et chaque étape s'affiche en direct ; la réponse reste citée et vérifiée, et les calculs sont des sources citables
+- **Actions avec validation humaine** : l'agent propose la checklist des pièces à fournir et l'échéancier (dépôt, visite, questions…), chaque élément sourcé et ses dates vérifiées ; rien n'est ajouté avant ton clic. Onglet Suivi (cocher, ajouter, supprimer) et rappels des échéances sur l'accueil
 - Conversations : les questions s'enchaînent comme avec un chatbot (« et pour le lot 2 ? »), chaque conversation est enregistrée dans son projet
 - Gestion des erreurs : messages clairs en français (fichier invalide, IA indisponible, base arrêtée…), sans jamais exposer de détail interne
 
@@ -28,7 +29,8 @@ Le projet sert aussi à apprendre l'IA agentique : il est construit étape par �
 | 1. Projets | Un appel d'offres = un projet, documents et questions cloisonnés | Fait |
 | 2. Fiche de synthèse | Extraction structurée (objet, lots, cautions, date limite, pièces, critères), chaque champ cité et vérifié | Fait |
 | 3. Agent | Boucle agentique avec appel d'outils, indépendante du fournisseur, étapes visibles | Fait |
-| 4. Actions | Checklist, rappels d'échéances, rédaction de documents, go / no-go, avec validation humaine | À faire |
+| 4a. Actions | Validation humaine des propositions de l'agent ; checklist, échéancier et rappels | Fait |
+| 4b. Actions | Rédaction de documents, aide au go / no-go | À faire |
 | 5. Mise en ligne | Comptes, traitement en arrière-plan, stockage, hébergement, quotas, confidentialité | À faire |
 
 ## Installation
@@ -54,6 +56,8 @@ python -m plico serve
 ```
 
 Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier). La **fiche de synthèse** se génère alors toute seule (onglet Fiche, ouvert par défaut) et se met à jour à chaque ajout de documents ; un clic sur une pastille montre le passage source. Les champs vides du projet (type de marché, date limite, référence, maître d'ouvrage ou client) sont remplis depuis la fiche ; s'ils sont déjà remplis avec une autre valeur, la fiche propose de les remplacer. Ensuite, pose tes questions dans l'onglet Questions. Trois modes : **Agent** (par défaut) mène plusieurs recherches si besoin, lit des pages entières, consulte la fiche et fait les calculs, en affichant chaque étape pendant qu'il travaille (puis repliées dans « Démarche de l'agent ») ; **Réponse rapide** fait une seule recherche puis répond ; **Passages seuls** affiche la recherche brute, sans IA. Tu peux enchaîner les questions : l'assistant garde le fil, affiche la question telle qu'il l'a comprise, et les conversations précédentes restent accessibles dans la liste en haut. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. L'en-tête du projet reste fixe ; seule la conversation défile. Les sources de chaque réponse sont repliées (« Sources : … ») et le ✓ indique que tous les chiffres et dates ont été retrouvés dans la source citée. La suppression d'un projet se fait depuis « Modifier ».
+
+L'onglet **Suivi** regroupe l'échéancier, les pièces à fournir et les autres tâches du projet. Le bouton « Préparer avec l'agent » lui demande de lire le dossier et de *proposer* la checklist et l'échéancier ; la proposition s'affiche avec, pour chaque élément, sa page source et la vérification de sa date (✓ vérifiée, ⚠ à vérifier, ? sans source). Décoche ce que tu ne veux pas, puis « Ajouter au suivi » ou « Refuser ». Tu peux aussi le demander dans une question (« ajoute les pièces administratives au suivi »), et ajouter, cocher ou supprimer des éléments à la main. Les échéances des 30 prochains jours (et celles en retard) s'affichent sur l'accueil, et la plus proche dans la liste des projets.
 
 Sur téléphone, les projets s'ouvrent avec le bouton ☰, et les options de question avec ⚙. Pour essayer depuis un téléphone sur le même Wi-Fi : `python -m plico serve --host 0.0.0.0`, puis ouvre `http://<adresse-IP-du-PC>:8000`. Il n'y a pas encore de comptes : n'utilise cette option que sur un réseau de confiance.
 
@@ -147,10 +151,12 @@ sa dernière réponse, sans appel d'outil, est la réponse finale
 | `consulter_fiche` | La fiche de synthèse déjà extraite, avec ses passages sources |
 | `calculer` | Arithmétique exacte (totaux, pourcentages) : le modèle ne calcule pas de tête |
 | `compter_jours` | Jours calendaires et ouvrés entre deux dates (« combien de jours avant la date limite ? ») |
+| `consulter_suivi` | Pièces, échéances et tâches déjà suivies, propositions en attente |
+| `proposer_taches` | Propose des éléments à ajouter au suivi : rien n'est ajouté avant validation |
 
 Ce qui reste entre les mains du code, jamais du modèle :
 - **Le périmètre** : les outils ne voient que le projet ouvert ; le modèle ne choisit pas le projet, et le filtre de document de l'interface s'impose à lui.
-- **Lecture seule** : aucun outil ne modifie quoi que ce soit (les actions arrivent à l'étape 4, avec validation humaine).
+- **Aucune modification directe** : le seul outil qui écrit (`proposer_taches`) crée une proposition, que l'utilisateur valide ou refuse (voir ci-dessous).
 - **Des limites** : 6 tours et 5 outils par tour au plus ; avant le dernier tour, le modèle est prié de conclure.
 - **Les citations** : chaque passage lu reçoit un numéro unique pour toute la réponse (un passage relu garde le sien). Les [n] et la vérification des chiffres fonctionnent donc comme pour une réponse simple. Un résultat de `calculer` ou `compter_jours` devient lui aussi une source (« Calcul de Plico ») : un total qui n'est écrit dans aucun document est quand même sourcé et vérifié.
 - **Les erreurs d'outil** (outil inconnu, arguments invalides, document ou page introuvable) sont renvoyées au modèle, qui peut se corriger au tour suivant, au lieu d'interrompre la réponse.
@@ -161,6 +167,20 @@ Ce qui reste entre les mains du code, jamais du modèle :
 **Étapes visibles** : la route `POST /api/projects/{id}/agent` répond en flux (NDJSON, une ligne JSON par événement : `step` au début et à la fin de chaque outil, `note` quand le modèle commente, puis `answer` ou `error`). L'interface affiche chaque étape au moment où elle se produit, au lieu d'une attente muette. Une erreur survenue pendant le flux arrive comme un événement `error`, avec le même message clair qu'ailleurs, et rien n'est enregistré.
 
 **Conversation** : l'agent reçoit les 3 derniers échanges (sans leurs anciens numéros de citation) et formule lui-même ses recherches : pas besoin de l'étape de reformulation de la réponse rapide.
+
+## Actions et validation humaine
+
+Une IA peut se tromper : une pièce oubliée, une date mal lue, un doublon. Pour tout ce qui **modifie** le projet, Plico sépare donc trois rôles (`plico/actions.py`) :
+
+1. **L'agent propose** : son outil `proposer_taches` n'écrit qu'une proposition (table `proposals`). Chaque élément est contrôlé par le code (type, intitulé, format de date, numéros de sources), puis sa date et ses chiffres sont recherchés dans le passage cité, comme pour une réponse.
+2. **L'utilisateur décide** : il voit la proposition, décoche ce qu'il ne veut pas, valide ou refuse.
+3. **Plico applique** : seule la route de validation, appelée par ce clic, crée des tâches (table `tasks`). Elle verrouille la proposition le temps de l'appliquer (`SELECT … FOR UPDATE`) : un double clic ne crée rien en double, et une proposition déjà traitée est refusée (409). Un élément déjà présent dans le suivi n'est pas dupliqué.
+
+La séparation est dans le code, pas seulement dans les consignes : l'agent n'a **aucun outil** capable d'écrire dans le suivi. Les consignes lui demandent en plus de ne proposer que si on le lui demande, de consulter d'abord le suivi (`consulter_suivi`) pour éviter les doublons, de tout regrouper en une proposition (une seule par question) et de dire qu'elle attend la validation, jamais que c'est fait.
+
+La proposition est enregistrée dès que l'agent la fait, puis rattachée à la conversation : elle reste visible sous la réponse et dans l'onglet Suivi, avec son statut à jour (en attente, validée, refusée).
+
+**Rappels** : pour l'instant, à l'écran : la page d'accueil liste les échéances non faites des 30 prochains jours et celles en retard, la liste des projets montre l'échéance la plus proche et un badge « À valider ». Les rappels par e-mail ou notification demandent un traitement en arrière-plan : ils viendront avec la mise en ligne (étape 5). Les dates sans fuseau sont lues à l'heure du serveur.
 
 ## Choix techniques
 

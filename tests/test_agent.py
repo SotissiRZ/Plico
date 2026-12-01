@@ -45,6 +45,7 @@ class OfflineToolbox(ProjectToolbox):
     """Les vrais outils de l'agent, sans base de données : la recherche renvoie des passages fixes."""
 
     def __init__(self, results=(CAUTION, DEADLINE)):
+        self.connection, self.project_id, self.proposals = None, 1, []
         self.documents = [{"id": 1, "filename": "rc.pdf", "pages": 3}]
         self.document_id = None
         self.results = list(results)

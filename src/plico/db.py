@@ -154,6 +154,40 @@ ALTER TABLE fiches ADD COLUMN passages_read INT;
 """
 
 
+MIGRATION_7_ACTIONS = """
+-- Actions avec validation humaine : l'agent ne peut écrire QUE des propositions ;
+-- seule la validation par l'utilisateur crée des tâches (plico/actions.py).
+CREATE TABLE proposals (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    items JSONB NOT NULL,  -- éléments proposés, avec leurs sources et leur vérification
+    status TEXT NOT NULL DEFAULT 'en_attente' CHECK (status IN ('en_attente', 'validee', 'refusee')),
+    accepted INT[],  -- positions des éléments retenus par l'utilisateur
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    decided_at TIMESTAMPTZ
+);
+CREATE INDEX proposals_project_idx ON proposals (project_id, status);
+-- Suivi du projet : pièces à fournir, échéances, autres tâches.
+CREATE TABLE tasks (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('piece', 'echeance', 'tache')),
+    label TEXT NOT NULL,
+    due_at TIMESTAMPTZ,
+    done BOOLEAN NOT NULL DEFAULT false,
+    sources JSONB NOT NULL DEFAULT '[]',  -- passages qui justifient la tâche
+    proposal_id BIGINT REFERENCES proposals(id) ON DELETE SET NULL,  -- null : ajoutée à la main
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    done_at TIMESTAMPTZ
+);
+CREATE INDEX tasks_project_idx ON tasks (project_id, done, due_at);
+CREATE INDEX tasks_upcoming_idx ON tasks (due_at) WHERE NOT done AND due_at IS NOT NULL;
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -163,6 +197,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (4, MIGRATION_4_FICHES),
         (5, MIGRATION_5_MARKET_TYPE),
         (6, MIGRATION_6_INDEX_AND_READING),
+        (7, MIGRATION_7_ACTIONS),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("
@@ -184,7 +219,13 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
 # --- Projets ---------------------------------------------------------------------
 
 _PROJECT_SELECT = """
-SELECT p.*, count(d.id) AS document_count, coalesce(sum(d.page_count), 0) AS page_count
+SELECT p.*, count(d.id) AS document_count, coalesce(sum(d.page_count), 0) AS page_count,
+       -- Suivi : prochaine échéance non faite, tâches restantes, propositions à examiner.
+       (SELECT min(t.due_at) FROM tasks t
+        WHERE t.project_id = p.id AND NOT t.done AND t.due_at IS NOT NULL) AS next_due,
+       (SELECT count(*) FROM tasks t WHERE t.project_id = p.id AND NOT t.done) AS open_tasks,
+       (SELECT count(*) FROM proposals r
+        WHERE r.project_id = p.id AND r.status = 'en_attente') AS pending_proposals
 FROM projects p LEFT JOIN documents d ON d.project_id = p.id
 """
 

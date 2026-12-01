@@ -114,7 +114,8 @@ needs_db = pytest.mark.skipif("TEST_DATABASE_URL" not in os.environ, reason="Pos
 def fresh_db():
     """Base de test vide, au schéma courant. Supprime TOUTES les tables de TEST_DATABASE_URL."""
     connection = connect(os.environ["TEST_DATABASE_URL"])
-    connection.execute("DROP TABLE IF EXISTS index_info, fiches, messages, conversations, chunks, documents, projects, schema_migrations")
+    connection.execute("DROP TABLE IF EXISTS tasks, proposals, index_info, fiches, messages, conversations, "
+                       "chunks, documents, projects, schema_migrations")
     connection.commit()
     init_schema(connection, DIM)
     return connection
@@ -155,7 +156,8 @@ def test_hybrid_search_reingest_and_project_isolation(sample_pdf):
 @needs_db
 def test_migration_moves_old_documents_into_a_project():
     with connect(os.environ["TEST_DATABASE_URL"]) as connection:
-        connection.execute("DROP TABLE IF EXISTS index_info, fiches, messages, conversations, chunks, documents, projects, schema_migrations")
+        connection.execute("DROP TABLE IF EXISTS tasks, proposals, index_info, fiches, messages, conversations, "
+                       "chunks, documents, projects, schema_migrations")
         # Schéma d'avant les projets, avec un document déjà indexé.
         connection.execute(_migration_1(DIM))
         connection.execute(
@@ -163,7 +165,7 @@ def test_migration_moves_old_documents_into_a_project():
         )
         connection.commit()
 
-        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5, 6]
+        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5, 6, 7]
         projects = list_projects(connection)
         assert [p["name"] for p in projects] == ["Documents importés"]
         assert projects[0]["document_count"] == 1

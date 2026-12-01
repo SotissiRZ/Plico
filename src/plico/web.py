@@ -1,4 +1,4 @@
-"""Interface web locale : projets, documents, recherche, questions et agent."""
+"""Interface web locale : projets, documents, recherche, questions, agent et suivi."""
 import json
 import logging
 import shutil
@@ -16,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from plico import actions
 from plico import db as store
 from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import Generator
@@ -42,6 +43,7 @@ FIELD_LABELS = {
     "organization": "Maître d'ouvrage", "deadline": "Date limite", "notes": "Notes",
     "market_type": "Type de marché",
     "query": "Question", "k": "Nombre de passages", "document_id": "Document", "file": "Fichier",
+    "kind": "Type", "label": "Intitulé", "due_at": "Échéance", "done": "Fait", "items": "Éléments",
 }
 
 
@@ -86,6 +88,26 @@ class ProjectUpdate(BaseModel):
     organization: str | None = Field(default=None, max_length=300)
     deadline: datetime | None = None
     notes: str | None = Field(default=None, max_length=5000)
+
+
+TaskKind = Literal["piece", "echeance", "tache"]
+
+
+class TaskCreate(BaseModel):
+    kind: TaskKind = "tache"
+    label: str = Field(min_length=1, max_length=actions.MAX_LABEL_CHARS)
+    due_at: datetime | None = None
+
+
+class TaskUpdate(BaseModel):
+    kind: TaskKind | None = None
+    label: str | None = Field(default=None, min_length=1, max_length=actions.MAX_LABEL_CHARS)
+    due_at: datetime | None = None
+    done: bool | None = None
+
+
+class AcceptRequest(BaseModel):
+    items: list[int] | None = None  # positions des éléments retenus ; absent : tous
 
 
 class SearchRequest(BaseModel):
@@ -189,7 +211,7 @@ def create_app(
     @app.get("/api/meta")
     def meta() -> dict:
         return {"roles": store.ROLES, "statuses": store.STATUSES, "market_types": store.MARKET_TYPES,
-                "max_upload_mb": MAX_UPLOAD_MB}
+                "task_kinds": actions.KINDS, "max_upload_mb": MAX_UPLOAD_MB}
 
     # --- Projets -----------------------------------------------------------------
 
@@ -361,6 +383,8 @@ def create_app(
                             conversation_id = store.save_exchange(
                                 stream_connection, project["id"], request.conversation_id,
                                 request.query, payload["answer"], payload)
+                            actions.link_conversation(stream_connection,
+                                                      [p["id"] for p in payload["proposals"]], conversation_id)
                             event = {"type": "answer", "conversation_id": conversation_id, **payload}
                         yield _ndjson(event)
             except Exception as error:  # le statut HTTP est déjà parti : l'erreur devient un événement
@@ -371,6 +395,63 @@ def create_app(
 
         return StreamingResponse(events(), media_type="application/x-ndjson",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    # --- Actions : propositions de l'agent et suivi du projet -----------------------
+    # L'agent ne fait que proposer ; ces routes, appelées par un clic de l'utilisateur,
+    # sont les seules à créer ou modifier des tâches.
+
+    def proposal_or_404(proposal_id: int, connection=Depends(db)) -> dict:
+        proposal = actions.get_proposal(connection, proposal_id)
+        if proposal is None:
+            raise HTTPException(404, "Proposition introuvable")
+        return proposal
+
+    def task_or_404(task_id: int, connection=Depends(db)) -> dict:
+        task = actions.get_task(connection, task_id)
+        if task is None:
+            raise HTTPException(404, "Tâche introuvable")
+        return task
+
+    @app.get("/api/projects/{project_id}/proposals")
+    def proposals(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
+        return actions.list_proposals(connection, project["id"])
+
+    @app.post("/api/proposals/{proposal_id}/accept")
+    def accept(body: AcceptRequest, proposal=Depends(proposal_or_404), connection=Depends(db)) -> dict:
+        return actions.decide_proposal(connection, proposal["id"], True, body.items)
+
+    @app.post("/api/proposals/{proposal_id}/reject")
+    def reject(proposal=Depends(proposal_or_404), connection=Depends(db)) -> dict:
+        return actions.decide_proposal(connection, proposal["id"], False)
+
+    @app.get("/api/projects/{project_id}/tasks")
+    def tasks(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
+        return actions.list_tasks(connection, project["id"])
+
+    @app.post("/api/projects/{project_id}/tasks", status_code=201)
+    def add_task(body: TaskCreate, project=Depends(project_or_404), connection=Depends(db)) -> dict:
+        if body.kind == "echeance" and body.due_at is None:
+            raise HTTPException(422, "Une échéance doit avoir une date")
+        return actions.create_task(connection, project["id"], body.kind, body.label.strip(), body.due_at)
+
+    @app.patch("/api/tasks/{task_id}")
+    def edit_task(body: TaskUpdate, task=Depends(task_or_404), connection=Depends(db)) -> dict:
+        fields = body.model_dump(exclude_unset=True)
+        fields = {k: v for k, v in fields.items() if v is not None or k == "due_at"}
+        if (fields.get("kind", task["kind"]) == "echeance"
+                and (fields["due_at"] if "due_at" in fields else task["due_at"]) is None):
+            raise HTTPException(422, "Une échéance doit avoir une date")
+        return actions.update_task(connection, task["id"], **fields)
+
+    @app.delete("/api/tasks/{task_id}")
+    def remove_task(task=Depends(task_or_404), connection=Depends(db)) -> dict:
+        actions.delete_task(connection, task["id"])
+        return {"deleted": task["id"]}
+
+    @app.get("/api/upcoming")
+    def upcoming(days: int = 30, connection=Depends(db)) -> list[dict]:
+        """Rappels : échéances en retard ou à venir, tous projets confondus."""
+        return actions.upcoming(connection, max(1, min(days, 365)))
 
     # --- Fiche de synthèse ---------------------------------------------------------
 

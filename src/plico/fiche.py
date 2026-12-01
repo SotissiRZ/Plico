@@ -205,7 +205,7 @@ def extract_fiche(sources: list[SearchResult], generator: Generator) -> Fiche:
 
 # --- 4. Vérification -------------------------------------------------------------------
 
-def _verify(text: str, cited: list[int], sources: list[SearchResult]) -> dict:
+def verify_claim(text: str, cited: list[int], sources: list[SearchResult]) -> dict:
     """Sources valides, contrôles des chiffres et dates, et statut global du champ."""
     cited = [n for n in dict.fromkeys(cited) if 1 <= n <= len(sources)]
     if not cited:
@@ -242,13 +242,13 @@ def verify_fiche(fiche: Fiche, sources: list[SearchResult]) -> dict:
             for item in value:
                 data = item.model_dump()
                 text = " ".join(str(v) for k, v in data.items() if k != "sources" and v)
-                items.append({**data, **_verify(text, item.sources, sources)})
+                items.append({**data, **verify_claim(text, item.sources, sources)})
             fields[key] = items
         elif value is None:
             fields[key] = None
         else:
             data = value.model_dump()
-            data.update(_verify(value.valeur, value.sources, sources))
+            data.update(verify_claim(value.valeur, value.sources, sources))
             if isinstance(value, DateCle):
                 data["iso"] = _consistent_iso(value.valeur, value.iso)
             fields[key] = data
