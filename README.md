@@ -5,7 +5,7 @@
 ## Déjà en place
 
 - **Prêt pour la production** : traitements longs (import, OCR, fiche) en arrière-plan par un worker, rappels d'échéances par e-mail, clé d'IA personnelle chiffrée (sans quota), image Docker, HTTPS automatique (Caddy), sauvegardes quotidiennes
-- **Comptes** : inscription sur invitation (bêta fermée), connexion par e-mail et mot de passe ; chaque utilisateur ne voit que ses projets et leurs données ; quotas par jour ; suppression du compte et de toutes ses données
+- **Comptes** : inscription sur invitation (bêta fermée), connexion par e-mail et mot de passe ; chaque utilisateur ne voit que ses projets et leurs données ; quotas par jour ; mot de passe oublié (lien par e-mail) ; suppression du compte et de toutes ses données
 - Projets : un par appel d'offres, avec rôle (soumissionnaire ou acheteur), statut, référence, maître d'ouvrage, date limite ; recherche et questions limitées au projet ouvert
 - Lecture des PDF page par page, avec OCR français pour les pages scannées
 - Découpage qui conserve la page et l'article
@@ -75,6 +75,8 @@ $env:DATABASE_URL="postgresql://ao:ao@localhost:5435/ao"; $env:PYTHONPATH="src"
 .venv\Scripts\python -m plico init-db
 .venv\Scripts\python -m plico serve
 ```
+
+Mot de passe oublié en local : sans `SMTP_HOST`, le lien apparaît dans le journal du serveur (la console de `plico serve`).
 
 Pour recréer le compte administrateur sur une base neuve : `python -m plico create-admin admin@plico.test`, puis taper `plico-dev-2026` deux fois.
 
@@ -239,6 +241,7 @@ Plico est prévu pour plusieurs entreprises à la fois : chaque projet appartien
 
 - **Mots de passe** : jamais stockés, seulement leur haché scrypt avec un sel aléatoire (bibliothèque standard de Python). Comparaison en temps constant ; un e-mail inconnu prend le même temps qu'un connu, et le message d'erreur ne dit pas lequel des deux est faux. Après 5 échecs en 15 minutes pour un même e-mail, pause de 15 minutes.
 - **Sessions** : jeton aléatoire dans un cookie `HttpOnly` (illisible par le JavaScript de la page) et `SameSite=Lax` (non envoyé par les formulaires d'autres sites, ce qui protège des requêtes forgées) ; `Secure` en ligne (`PLICO_SECURE_COOKIES=1`). La base ne garde que le haché du jeton : une fuite de la base ne donne accès à aucun compte. Changer de mot de passe déconnecte les autres appareils.
+- **Mot de passe oublié** : lien par e-mail, valable 1 heure et utilisable une seule fois ; un nouveau lien annule le précédent ; 3 demandes par heure au plus. La réponse est la même que l'adresse ait un compte ou non, et l'e-mail part après la réponse : ni le message ni le temps de réponse ne révèlent qui est inscrit. Le jeton (haché en base) est après le `#` du lien : le navigateur ne l'envoie jamais au serveur dans l'adresse (ni journaux, ni en-tête Referer). Le nouveau mot de passe déconnecte tous les appareils. Sans serveur d'e-mails, le lien est écrit dans le journal ; un administrateur peut aussi en créer un : `python -m plico reset-password email`.
 - **Invitations** : code à usage unique (`PLICO-XXXX-XXXX-XXXX`), valable 14 jours, haché en base et montré une seule fois ; il est consommé dans la même transaction que la création du compte.
 - **Quotas** (par compte et par jour, réglables dans `.env`) : requêtes à l'IA (questions, agent, fiches), pages importées par jour, pages stockées au total. Vérifiés avant l'action (refus 429 avec un message clair), comptés après la réussite : une panne du fournisseur ne consomme pas de quota. L'administrateur n'en a pas. La clé d'IA personnelle (sans quota) viendra avec l'étape 5b.
 - **Suppression du compte** : avec le mot de passe ; projets, documents, index, conversations, suivi, documents rédigés et fichiers PDF sont effacés.

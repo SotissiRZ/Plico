@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -26,6 +26,7 @@ from plico.errors import AppError, explain
 from plico.export import draft_to_docx, filename_for
 from plico.fiche import LABELS
 from plico.keys import ALLOWED_PROVIDERS, GeneratorResolver, clear_key, key_info, save_key
+from plico.mail import send_mail
 from plico.pdf import page_count
 from plico.retrieve import hybrid_search
 from plico.providers import make_embedder, make_generator
@@ -139,6 +140,15 @@ class SignupRequest(LoginRequest):
     invitation: str = Field(min_length=4, max_length=40)
 
 
+class ForgotRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+
+
+class ResetRequest(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    password: str = Field(min_length=1, max_length=200)
+
+
 class PasswordChange(BaseModel):
     current: str = Field(min_length=1, max_length=200)
     new: str = Field(min_length=1, max_length=200)
@@ -182,6 +192,14 @@ def _unexpected(error: Exception) -> str:
 def jsonable(row: dict) -> dict:
     """Ligne de la base -> JSON (dates en texte), pour les réponses construites à la main."""
     return json.loads(json.dumps(row, default=str))
+
+
+def _send_quietly(settings: Settings, to: str, subject: str, body: str) -> None:
+    """Envoi après la réponse : un échec est consigné, sans rien révéler à l'utilisateur."""
+    try:
+        send_mail(settings, to, subject, body)
+    except Exception:
+        log.exception("E-mail de réinitialisation non envoyé")
 
 
 def _ndjson(event: dict) -> str:
@@ -361,6 +379,25 @@ def create_app(
         response = JSONResponse({"logged_out": True})
         response.delete_cookie(SESSION_COOKIE, path="/")
         return response
+
+    @app.post("/api/auth/forgot")
+    def forgot(body: ForgotRequest, background: BackgroundTasks, connection=Depends(db)) -> dict:
+        """Toujours la même réponse, et l'e-mail part APRÈS elle : ni le message ni le temps de
+        réponse ne disent si l'adresse a un compte. Le jeton est dans le # du lien : le navigateur
+        ne l'envoie jamais au serveur dans l'adresse (ni journaux ni en-tête Referer)."""
+        found = accounts.request_password_reset(connection, body.email)
+        if found is not None:
+            user, token = found
+            subject, text = accounts.reset_email(f"{settings.public_url}/#/reset/{token}")
+            background.add_task(_send_quietly, settings, user["email"], subject, text)
+        return {"sent": True}
+
+    @app.post("/api/auth/reset")
+    def reset(body: ResetRequest, connection=Depends(db)) -> JSONResponse:
+        """Nouveau mot de passe, puis connexion directe (les autres sessions sont fermées)."""
+        user = accounts.reset_password(connection, body.token, body.password)
+        throttle.success(user["email"])  # les échecs de connexion passés ne bloquent plus
+        return with_session(jsonable(user), accounts.open_session(connection, user["id"]))
 
     @app.get("/api/me")
     def me(user=Depends(current_user), connection=Depends(db)) -> dict:

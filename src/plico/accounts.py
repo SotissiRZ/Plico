@@ -8,10 +8,12 @@ Choix de sécurité, tous expliqués ici :
   la base ne garde que le haché du jeton, une fuite de la base ne donne donc accès à aucun compte ;
 - invitation : code à usage unique, montré une seule fois, haché lui aussi ;
 - trop d'échecs de connexion pour un même e-mail : pause de quelques minutes ;
-- les messages d'erreur ne disent pas si un e-mail a un compte.
+- les messages d'erreur ne disent pas si un e-mail a un compte ;
+- mot de passe oublié : lien à usage unique, valable 1 heure, jeton haché en base.
 """
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 import shutil
@@ -25,6 +27,8 @@ from psycopg.rows import dict_row
 
 from plico.errors import AppError
 
+log = logging.getLogger(__name__)
+
 SESSION_DAYS = 30
 INVITATION_DAYS = 14
 MIN_PASSWORD_CHARS = 10
@@ -32,6 +36,8 @@ SCRYPT = {"n": 2**14, "r": 8, "p": 1}  # recommandation OWASP pour scrypt
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MAX_FAILURES, FAILURE_WINDOW_SECONDS = 5, 15 * 60
 USAGE_KINDS = {"ia": "requêtes à l'IA", "pages": "pages importées"}
+RESET_HOURS = 1  # durée de validité d'un lien « mot de passe oublié »
+MAX_RESETS_PER_HOUR = 3
 
 
 class AuthRequired(AppError):
@@ -204,6 +210,60 @@ def change_password(connection: psycopg.Connection, user_id: int, current: str, 
     connection.execute("DELETE FROM sessions WHERE user_id = %s AND token_hash <> %s",
                        (user_id, _token_hash(keep_token or "")))
     connection.commit()
+
+
+# --- Mot de passe oublié ----------------------------------------------------------------------
+
+def request_password_reset(connection: psycopg.Connection, email: str) -> tuple[dict, str] | None:
+    """Jeton de réinitialisation pour cet e-mail, ou None (pas de compte, ou trop de demandes).
+
+    L'appelant répond la même chose dans tous les cas : on ne révèle pas qui a un compte.
+    Un nouveau lien annule les précédents, encore valables."""
+    user = find_user(connection, email)
+    if user is None:
+        return None
+    recent = connection.execute(
+        "SELECT count(*) FROM password_resets WHERE user_id = %s AND created_at > now() - interval '1 hour'",
+        (user["id"],)).fetchone()[0]
+    if recent >= MAX_RESETS_PER_HOUR:
+        log.warning("Trop de demandes de réinitialisation pour le compte %s", user["id"])
+        return None
+    token = secrets.token_urlsafe(32)
+    connection.execute("UPDATE password_resets SET used_at = now() WHERE user_id = %s AND used_at IS NULL",
+                       (user["id"],))
+    connection.execute("INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (%s, %s, %s)",
+                       (_token_hash(token), user["id"], datetime.now().astimezone() + timedelta(hours=RESET_HOURS)))
+    connection.commit()
+    return user, token
+
+
+def reset_password(connection: psycopg.Connection, token: str, new_password: str) -> dict:
+    """Nouveau mot de passe avec un lien valide : le lien est consommé, et TOUS les appareils sont
+    déconnectés (si quelqu'un d'autre était connecté au compte, il ne l'est plus)."""
+    invalid = AppError("Ce lien n'est plus valable (déjà utilisé, remplacé ou expiré) : demande-en un nouveau.", 400)
+    with connection.transaction():
+        row = connection.execute(
+            "SELECT user_id FROM password_resets WHERE token_hash = %s AND used_at IS NULL AND expires_at > now() "
+            "FOR UPDATE", (_token_hash(token.strip()),)).fetchone()
+        if row is None:
+            raise invalid
+        email = connection.execute("SELECT email FROM users WHERE id = %s", (row[0],)).fetchone()[0]
+        validate_credentials(email, new_password)
+        connection.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(new_password), row[0]))
+        connection.execute("UPDATE password_resets SET used_at = now() WHERE token_hash = %s", (_token_hash(token.strip()),))
+        connection.execute("DELETE FROM sessions WHERE user_id = %s", (row[0],))
+    connection.commit()
+    return get_user(connection, row[0])
+
+
+def reset_email(link: str) -> tuple[str, str]:
+    return ("Plico : choisir un nouveau mot de passe", "\n".join([
+        "Bonjour,", "",
+        "Une demande de nouveau mot de passe a été faite pour votre compte Plico.",
+        "Pour en choisir un, ouvrez ce lien (valable 1 heure, une seule fois) :", "",
+        link, "",
+        "Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail : votre mot de passe actuel",
+        "reste valable.", "", "— Plico"]))
 
 
 def delete_account(connection: psycopg.Connection, user_id: int, password: str, pdf_dir: Path) -> int:

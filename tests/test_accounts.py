@@ -229,3 +229,66 @@ def test_first_admin_takes_over_projects_and_profile_from_before_accounts():
         assert actions.get_profile(connection, admin["id"])["name"] == "Ancienne entreprise"
         with pytest.raises(accounts.AppError, match="existe déjà"):
             accounts.create_user(connection, "ADMIN@plico.local", "mot-de-passe-solide")
+
+
+@needs_db
+def test_forgotten_password_link_works_once_and_reveals_nothing(tmp_path, monkeypatch):
+    import re
+
+    from plico import web
+
+    mails = []
+    monkeypatch.setattr(web, "send_mail", lambda settings, to, subject, body: mails.append((to, subject, body)))
+    with fresh_db() as connection:
+        accounts.create_user(connection, "oubli@plico.local", "ancien-mot-de-passe")
+    app, client_class = _app(tmp_path)
+    other_device = client_class(app)
+    assert other_device.post("/api/auth/login", json={"email": "oubli@plico.local",
+                                                      "password": "ancien-mot-de-passe"}).status_code == 200
+    visitor = client_class(app)
+
+    # Même réponse pour une adresse inconnue : rien ne dit qui a un compte, et aucun e-mail.
+    unknown = visitor.post("/api/auth/forgot", json={"email": "personne@plico.local"})
+    assert unknown.status_code == 200 and unknown.json() == {"sent": True} and mails == []
+
+    def link():
+        assert visitor.post("/api/auth/forgot", json={"email": "OUBLI@plico.local"}).json() == {"sent": True}
+        to, subject, body = mails[-1]
+        assert to == "oubli@plico.local" and "nouveau mot de passe" in subject
+        return re.search(r"#/reset/([\w-]+)", body).group(1)
+
+    first, token = link(), link()  # un nouveau lien annule le précédent
+    assert visitor.post("/api/auth/reset", json={"token": first, "password": "nouveau-mot-de-passe"}).status_code == 400
+    with connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        stored = [row[0] for row in connection.execute("SELECT token_hash FROM password_resets")]
+    assert token not in stored  # seul le haché est gardé
+
+    # Mot de passe trop court : refusé, et le lien reste utilisable.
+    assert visitor.post("/api/auth/reset", json={"token": token, "password": "court"}).status_code == 422
+    done = visitor.post("/api/auth/reset", json={"token": token, "password": "nouveau-mot-de-passe"})
+    assert done.status_code == 200 and visitor.get("/api/me").json()["email"] == "oubli@plico.local"  # connecté
+    assert other_device.get("/api/me").status_code == 401  # les autres appareils sont déconnectés
+    assert visitor.post("/api/auth/reset", json={"token": token, "password": "encore-un-autre"}).status_code == 400
+    assert client_class(app).post("/api/auth/login", json={"email": "oubli@plico.local",
+                                                           "password": "ancien-mot-de-passe"}).status_code == 401
+    assert _logged_in(app, client_class, "oubli@plico.local", "nouveau-mot-de-passe").get("/api/me").status_code == 200
+
+
+@needs_db
+def test_reset_links_expire_and_are_limited_per_hour(tmp_path, monkeypatch):
+    from plico import web
+
+    mails = []
+    monkeypatch.setattr(web, "send_mail", lambda settings, to, subject, body: mails.append(to))
+    with fresh_db() as connection:
+        accounts.create_user(connection, "limite@plico.local", "mot-de-passe-solide")
+        _, token = accounts.request_password_reset(connection, "limite@plico.local")
+        connection.execute("UPDATE password_resets SET expires_at = now() - interval '1 minute'")
+        connection.commit()
+        with pytest.raises(accounts.AppError, match="plus valable"):
+            accounts.reset_password(connection, token, "nouveau-mot-de-passe")
+    app, client_class = _app(tmp_path)
+    visitor = client_class(app)
+    for _ in range(3):  # 1 demande déjà faite + 3 : la 4e de l'heure n'envoie rien
+        assert visitor.post("/api/auth/forgot", json={"email": "limite@plico.local"}).json() == {"sent": True}
+    assert mails == ["limite@plico.local"] * 2

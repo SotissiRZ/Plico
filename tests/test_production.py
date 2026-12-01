@@ -6,7 +6,7 @@ import pytest
 from test_agent import AssistantTurn, ScriptedModel
 from test_pipeline import DIM, HashEmbedder, fresh_db, needs_db, sample_pdf  # noqa: F401 (fixture)
 
-from plico import accounts, actions, jobs, keys, reminders
+from plico import accounts, actions, jobs, keys, mail, reminders
 from plico.config import Settings
 from plico.db import connect, create_project
 from plico.providers.base import AuthError, TemporaryError
@@ -171,7 +171,7 @@ def test_reminders_are_sent_once_a_day_to_whoever_wants_them(monkeypatch):
         def send_message(self, message):
             sent.append((message["To"], message["Subject"]))
 
-    monkeypatch.setattr(reminders.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(mail.smtplib, "SMTP", FakeSMTP)
     settings = _settings(smtp_host="smtp.exemple", smtp_user="plico", smtp_password="x", reminder_hour=8)
     with fresh_db() as connection:
         alice = accounts.create_user(connection, "alice@plico.local", PASSWORD)

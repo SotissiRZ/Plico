@@ -119,6 +119,8 @@ def run() -> None:
     commands.add_parser("init-db", help="Crée ou met à jour les tables")
     admin = commands.add_parser("create-admin", help="Crée un compte administrateur (le premier reprend les projets existants)")
     admin.add_argument("email")
+    reset = commands.add_parser("reset-password", help="Lien « nouveau mot de passe » pour un compte (sans e-mail)")
+    reset.add_argument("email")
     invite = commands.add_parser("invite", help="Crée un code d'invitation (inscription sur invitation)")
     invite.add_argument("--note", default="", help="Pour qui : « Cabinet X »")
     invite.add_argument("--days", type=int, default=accounts.INVITATION_DAYS, help="Durée de validité")
@@ -223,6 +225,13 @@ def run() -> None:
             print(f"Administrateur créé : {user['email']}")
             if first:  # les projets d'avant les comptes reviennent au premier administrateur
                 print(f"{accounts.claim_orphans(connection, user['id'])} projet(s) existant(s) rattaché(s) à ce compte.")
+            return
+        if args.command == "reset-password":
+            found = accounts.request_password_reset(connection, args.email)
+            if found is None:
+                raise AppError(f"Aucun compte pour {args.email} (ou trop de demandes dans l'heure).")
+            print(f"Lien valable 1 heure, une seule fois : {settings.public_url}/#/reset/{found[1]}")
+            print("À transmettre à la personne par un canal sûr.")
             return
         if args.command == "invite":
             code, invitation = accounts.create_invitation(connection, None, args.note, args.days)

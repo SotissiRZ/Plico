@@ -307,6 +307,20 @@ CREATE TABLE reminder_log (
 """
 
 
+MIGRATION_11_PASSWORD_RESET = """
+-- Mot de passe oublié : un lien par e-mail, valable 1 heure, utilisable une fois. Seul le haché
+-- du jeton est gardé, comme pour les sessions.
+CREATE TABLE password_resets (
+    token_hash TEXT PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ
+);
+CREATE INDEX password_resets_user_idx ON password_resets (user_id, created_at);
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -320,6 +334,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (8, MIGRATION_8_DOCUMENTS_AND_DECISIONS),
         (9, MIGRATION_9_ACCOUNTS),
         (10, MIGRATION_10_JOBS_KEYS_REMINDERS),
+        (11, MIGRATION_11_PASSWORD_RESET),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("

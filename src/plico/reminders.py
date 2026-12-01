@@ -6,32 +6,16 @@ le journal au lieu d'être envoyé : on peut tout tester sans compte chez un fou
 import logging
 import smtplib
 from datetime import datetime, timedelta
-from email.message import EmailMessage
 
 import psycopg
 from psycopg.rows import dict_row
 
 from plico.actions import KINDS
 from plico.config import Settings
+from plico.mail import send_mail
 
 log = logging.getLogger(__name__)
 HORIZON_DAYS = 3  # échéances à rappeler : en retard, ou dans les 3 prochains jours
-
-
-def send_mail(settings: Settings, to: str, subject: str, body: str) -> bool:
-    """Envoie un e-mail texte. Renvoie False s'il n'a été qu'écrit dans le journal."""
-    if not settings.smtp_host:
-        log.info("E-mail non envoyé (SMTP_HOST vide) — à : %s — objet : %s\n%s", to, subject, body)
-        return False
-    message = EmailMessage()
-    message["From"], message["To"], message["Subject"] = settings.smtp_from, to, subject
-    message.set_content(body)
-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=30) as smtp:
-        smtp.starttls()  # chiffrement de la connexion avant d'envoyer l'identifiant
-        if settings.smtp_user:
-            smtp.login(settings.smtp_user, settings.smtp_password)
-        smtp.send_message(message)
-    return True
 
 
 def due_items(connection: psycopg.Connection, user_id: int, now: datetime) -> list[dict]:

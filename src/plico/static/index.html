@@ -39,6 +39,14 @@
   .auth-card form { display: flex; flex-direction: column; gap: 12px; }
   .auth-card .seg { display: flex; align-self: stretch; }
   .auth-card .seg button { flex: 1; padding: 9px 12px; }
+  .auth-card h2 { margin: 0; font-size: 16px; text-transform: none; letter-spacing: 0; color: var(--text); }
+  .auth-help { margin: 0; font-size: 13.5px; }
+  .auth-links { display: flex; justify-content: center; }
+  .auth-links .link, .auth-card .link { border: none; background: none; padding: 2px; color: var(--accent);
+                                         font-size: 13px; cursor: pointer; }
+  .auth-links .link:hover { text-decoration: underline; }
+  .notice-box { border: 1px solid #bfe0cc; background: #eef8f2; color: var(--ok); padding: 10px 14px;
+                border-radius: 8px; font-size: 14px; }
   .account-box { margin-top: auto; border-top: 1px solid var(--line); padding-top: 10px; display: flex;
                  flex-direction: column; gap: 8px; font-size: 13px; }
   .account-box .who-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
@@ -436,20 +444,27 @@
 <div id="auth" class="auth" hidden>
   <div class="auth-card">
     <div class="brand">Plico<small>Vos appels d'offres, sourcés et suivis</small></div>
-    <div class="seg" role="group" aria-label="Connexion ou inscription">
+    <div class="seg" role="group" aria-label="Connexion ou inscription" id="auth-tabs">
       <button type="button" data-auth="login" class="on">Se connecter</button>
       <button type="button" data-auth="signup">Créer un compte</button>
     </div>
+    <h2 id="auth-title" hidden></h2>
     <form id="auth-form">
-      <label class="field"><span>E-mail</span><input name="email" type="email" autocomplete="email" required></label>
-      <label class="field"><span>Mot de passe</span>
+      <p class="muted auth-help" id="auth-help" hidden></p>
+      <label class="field" id="auth-email"><span>E-mail</span><input name="email" type="email" autocomplete="email" required></label>
+      <label class="field" id="auth-password"><span id="auth-password-label">Mot de passe</span>
         <input name="password" type="password" autocomplete="current-password" required minlength="1">
-        <small class="signup-only" hidden>10 caractères au moins.</small></label>
+        <small class="new-password-only" hidden>10 caractères au moins.</small></label>
       <label class="field signup-only" hidden><span>Code d'invitation</span>
         <input name="invitation" autocomplete="off" placeholder="PLICO-XXXX-XXXX-XXXX">
         <small>Plico est en bêta fermée : l'inscription se fait sur invitation.</small></label>
       <div class="error-box" id="auth-error" hidden></div>
+      <div class="notice-box" id="auth-notice" hidden></div>
       <button type="submit" class="primary" id="auth-submit">Se connecter</button>
+      <div class="auth-links">
+        <button type="button" class="link" id="auth-forgot">Mot de passe oublié ?</button>
+        <button type="button" class="link" id="auth-back" hidden>← Retour à la connexion</button>
+      </div>
     </form>
     <p class="muted" id="auth-first" hidden style="font-size:13px">Aucun compte n'existe encore. Crée le compte
       administrateur sur le serveur : <code>python -m plico create-admin ton@email</code>, puis connecte-toi.</p>
@@ -1930,37 +1945,87 @@ function renderSearch(r, open = true) {
 }
 
 // --- Comptes : connexion, inscription sur invitation, mon compte, invitations ---------
-let authMode = "login";
+let authMode = "login", resetToken = null;
 
 async function showLogin() {
   state.me = null;
   $("#auth").hidden = false;
   try { $("#auth-first").hidden = (await api("/api/auth/status")).has_users; } catch {}
-  $("#auth-form").elements.email.focus();
+  (authMode === "reset" ? $("#auth-form").elements.password : $("#auth-form").elements.email).focus();
 }
+
+// Quatre écrans dans le même cadre : connexion, inscription, mot de passe oublié, nouveau mot de passe.
+const AUTH_MODES = {
+  login: {submit: "Se connecter", password: "Mot de passe"},
+  signup: {submit: "Créer mon compte", password: "Mot de passe"},
+  forgot: {submit: "Recevoir un lien", title: "Mot de passe oublié",
+           help: "Indique l'adresse de ton compte : tu recevras un lien pour choisir un nouveau mot de passe."},
+  reset: {submit: "Choisir ce mot de passe", password: "Nouveau mot de passe", title: "Nouveau mot de passe",
+          help: "Choisis ton nouveau mot de passe. Tu seras connecté, et tes autres appareils déconnectés."},
+};
 
 function setAuthMode(mode) {
   authMode = mode;
+  const settings = AUTH_MODES[mode], form = $("#auth-form");
   $("#auth").querySelectorAll("[data-auth]").forEach((b) => b.classList.toggle("on", b.dataset.auth === mode));
+  $("#auth-tabs").hidden = !["login", "signup"].includes(mode);
+  $("#auth-title").hidden = !settings.title;
+  $("#auth-title").textContent = settings.title || "";
+  $("#auth-help").hidden = !settings.help;
+  $("#auth-help").textContent = settings.help || "";
   $("#auth").querySelectorAll(".signup-only").forEach((el) => { el.hidden = mode !== "signup"; });
-  const form = $("#auth-form");
+  $("#auth").querySelectorAll(".new-password-only").forEach((el) => { el.hidden = !["signup", "reset"].includes(mode); });
+  $("#auth-email").hidden = mode === "reset";
+  $("#auth-password").hidden = mode === "forgot";
+  form.elements.email.required = mode !== "reset";
+  form.elements.password.required = mode !== "forgot";
   form.elements.invitation.required = mode === "signup";
-  form.elements.password.autocomplete = mode === "signup" ? "new-password" : "current-password";
-  $("#auth-submit").textContent = mode === "signup" ? "Créer mon compte" : "Se connecter";
-  $("#auth-error").hidden = true;
+  form.elements.password.autocomplete = ["signup", "reset"].includes(mode) ? "new-password" : "current-password";
+  $("#auth-password-label").textContent = settings.password || "Mot de passe";
+  $("#auth-submit").textContent = settings.submit;
+  $("#auth-submit").hidden = false;
+  $("#auth-forgot").hidden = mode !== "login";
+  $("#auth-back").hidden = !["forgot", "reset"].includes(mode);
+  $("#auth-error").hidden = $("#auth-notice").hidden = true;
   // Le premier compte a pu être créé entre-temps (create-admin) : on revérifie.
   api("/api/auth/status").then((s) => { $("#auth-first").hidden = s.has_users; }).catch(() => {});
 }
 $("#auth").querySelectorAll("[data-auth]").forEach((b) => b.addEventListener("click", () => setAuthMode(b.dataset.auth)));
+$("#auth-forgot").addEventListener("click", () => { setAuthMode("forgot"); $("#auth-form").elements.email.focus(); });
+$("#auth-back").addEventListener("click", () => {
+  resetToken = null;
+  if (location.hash.startsWith("#/reset/")) history.replaceState(null, "", location.pathname);
+  setAuthMode("login");
+});
 
 $("#auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const data = Object.fromEntries(new FormData(e.target));
-  const body = authMode === "signup" ? data : {email: data.email, password: data.password};
+  const requests = {
+    login: ["/api/auth/login", {email: data.email, password: data.password}],
+    signup: ["/api/auth/signup", data],
+    forgot: ["/api/auth/forgot", {email: data.email}],
+    reset: ["/api/auth/reset", {token: resetToken, password: data.password}],
+  };
+  const [path, body] = requests[authMode];
   $("#auth-submit").disabled = true;
+  $("#auth-error").hidden = true;
   try {
-    await api(`/api/auth/${authMode}`, {method: "POST", json: body});
+    await api(path, {method: "POST", json: body});
+    if (authMode === "forgot") {  // même réponse que l'adresse ait un compte ou non
+      $("#auth-notice").textContent = `Si un compte existe pour ${data.email}, un e-mail avec un lien vient de `
+        + "partir. Il est valable 1 heure. Pense à regarder dans les indésirables.";
+      $("#auth-notice").hidden = false;
+      $("#auth-submit").hidden = true;
+      return;
+    }
     e.target.reset();
+    if (authMode === "reset") {
+      resetToken = null;
+      history.replaceState(null, "", location.pathname);  // le lien ne sert qu'une fois : on l'efface
+      showNotice("Mot de passe changé : tu es connecté.");
+      setAuthMode("login");
+    }
     $("#auth").hidden = true;
     await startApp();
   } catch (error) {
@@ -2097,6 +2162,13 @@ $("#invite-close").addEventListener("click", () => $("#invite-dialog").close());
 
 // --- Démarrage ---------------------------------------------------------------
 async function startApp() {
+  // Arrivée par le lien « mot de passe oublié » (#/reset/<jeton>) : écran du nouveau mot de passe.
+  const reset = location.hash.match(/^#\/reset\/([\w-]+)/);
+  if (reset) {
+    resetToken = reset[1];
+    setAuthMode("reset");
+    return showLogin();
+  }
   try {
     state.meta = state.meta || await api("/api/meta");
     state.me = await api("/api/me");
