@@ -31,8 +31,6 @@
 
 ## Feuille de route
 
-Le projet sert aussi à apprendre l'IA agentique : il est construit étape par étape.
-
 | Étape | Contenu | État |
 | --- | --- | --- |
 | 1. Projets | Un appel d'offres = un projet, documents et questions cloisonnés | Fait |
