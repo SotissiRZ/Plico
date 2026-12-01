@@ -54,6 +54,35 @@ python -m plico init-db
 python -m plico create-admin ton@email   # le premier compte (reprend les projets existants)
 ```
 
+## Développement local
+
+> ⚠ Identifiants **de développement uniquement**, pour la base locale. Ne jamais les réutiliser en ligne : sur un serveur, crée l'administrateur avec `create-admin` et un vrai mot de passe, et change le mot de passe de PostgreSQL.
+
+| Élément | Valeur |
+| --- | --- |
+| Interface | http://127.0.0.1:8000 |
+| Compte administrateur | `admin@plico.test` / `plico-dev-2026` |
+| Base PostgreSQL | `postgresql://ao:ao@localhost:5433/ao` (utilisateur `ao`, mot de passe `ao`) |
+
+Si le port 5433 est déjà pris (par la base d'un autre projet), lance la base sur un autre port, et règle `DATABASE_URL` en conséquence (PowerShell) :
+
+```powershell
+$env:PLICO_DB_PORT="5435"; docker compose up -d
+$env:DATABASE_URL="postgresql://ao:ao@localhost:5435/ao"; $env:PYTHONPATH="src"
+.venv\Scripts\python -m plico init-db
+.venv\Scripts\python -m plico serve
+```
+
+Pour recréer le compte administrateur sur une base neuve : `python -m plico create-admin admin@plico.test`, puis taper `plico-dev-2026` deux fois.
+
+Tests sur base réelle, avec une base jetable qui ne touche pas à tes données :
+
+```bash
+docker run -d --rm --name plico-test-db -e POSTGRES_USER=ao -e POSTGRES_PASSWORD=ao -e POSTGRES_DB=ao_test -p 5434:5432 pgvector/pgvector:pg16
+TEST_DATABASE_URL=postgresql://ao:ao@localhost:5434/ao_test pytest
+docker stop plico-test-db
+```
+
 ## Utilisation
 
 ### Interface web
