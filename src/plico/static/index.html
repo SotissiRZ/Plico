@@ -31,6 +31,27 @@
   .brand small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
   .project-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px;
                   overflow-y: auto; }
+  /* --- Veille des appels d'offres --- */
+  .nav-link { display: block; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); text-decoration: none;
+              color: var(--text); text-align: center; font-size: 14px; }
+  .nav-link:hover, .nav-link.on { border-color: #c9d6f7; background: var(--accent-soft); color: var(--accent); }
+  .veille-head p { margin: 4px 0 0; }
+  .country-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 4px 12px; margin: 8px 0; }
+  .country-grid label { display: flex; gap: 6px; align-items: center; font-size: 13.5px; }
+  .country-grid input, .veille-settings .check-row input { width: auto; }
+  .notice-card { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; background: var(--panel);
+                 display: flex; gap: 12px; margin-top: 10px; }
+  .notice-score { flex: none; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center;
+                  font-weight: 700; background: #f1f2f5; color: var(--muted); }
+  .notice-score.high { background: #e6f4ec; color: var(--ok); } .notice-score.mid { background: #fff3dc; color: var(--warn); }
+  .notice-body { flex: 1; min-width: 0; }
+  .notice-body h3 { margin: 0 0 4px; font-size: 15px; }
+  .notice-meta { font-size: 12.5px; color: var(--muted); display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: center; }
+  .notice-body ul { margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; }
+  .notice-body li.blocker { color: #7a5200; }
+  .notice-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; font-size: 13px; }
+  .notice-actions a { color: var(--accent); text-decoration: none; }
+  .source-list { font-size: 12.5px; color: var(--muted); margin: 0; padding-left: 18px; }
   /* --- Comptes : écran de connexion, bloc du compte, fenêtres --- */
   .auth { position: fixed; inset: 0; z-index: 200; background: var(--bg); display: grid; place-items: center; padding: 16px; }
   .auth[hidden] { display: none; }
@@ -400,6 +421,7 @@
     <div class="brand">Plico<small>Vos appels d'offres, sourcés et suivis</small></div>
     <button class="primary" id="new-project">+ Nouveau projet</button>
     <button id="open-profile" type="button" title="Ce que l'agent sait de ton entreprise">Mon entreprise</button>
+    <a href="#/veille" class="nav-link" id="nav-veille">Veille des appels d'offres</a>
     <input id="filter" type="search" placeholder="Filtrer les projets…" aria-label="Filtrer les projets">
     <ul class="project-list" id="projects"><li class="muted">Chargement…</li></ul>
     <div class="account-box" id="account-box"></div>
@@ -749,6 +771,8 @@ $("#filter").addEventListener("input", renderProjectList);
 async function render() {
   const {id, tab} = route();
   renderProjectList();
+  $("#nav-veille").classList.toggle("on", location.hash === "#/veille");
+  if (location.hash === "#/veille") return renderVeille();
   if (!id) return renderHome();
   try {
     if (state.project?.id !== id) {
@@ -1942,6 +1966,98 @@ function renderSearch(r, open = true) {
   if (!r.sources.length) return `<div class="panel muted">Aucun passage trouvé.</div>`;
   return `<details ${open ? "open" : ""}><summary>${r.sources.length} passage(s) trouvé(s), sans IA</summary>
     ${r.sources.map((s, i) => sourceCard(s, i + 1, false)).join("")}</details>`;
+}
+
+// --- Veille des appels d'offres ----------------------------------------------------
+// Chaque matin, le worker collecte les avis en ligne et les note selon « Mon entreprise ».
+// Le modèle conseille (note, raisons, points bloquants) ; l'utilisateur décide d'y aller.
+const scoreClass = (score) => score == null ? "" : score >= 70 ? "high" : score >= 40 ? "mid" : "";
+
+function noticeCard(m) {
+  const sourceLabel = {banque_mondiale: "Banque mondiale", dgcmef_bf: "Quotidien des marchés publics (Burkina)"}[m.source] || m.source;
+  const reasons = (m.reasons || []).map((r) => `<li>${esc(r)}</li>`).join("");
+  const blockers = (m.blockers || []).map((b) => `<li class="blocker">⚠ ${esc(b)}</li>`).join("");
+  return `<article class="notice-card" data-notice="${m.id}">
+    <div class="notice-score ${scoreClass(m.score)}" title="Note du modèle sur 100">${m.score ?? "?"}</div>
+    <div class="notice-body">
+      <h3>${esc(m.title)}</h3>
+      <div class="notice-meta"><span>${esc(m.country || "")}</span><span>${esc(m.buyer || "")}</span>
+        <span>${esc(m.notice_type || "")}</span><span>${esc(sourceLabel)}</span>
+        ${m.deadline ? `<span>Limite : ${esc(formatDue(m.deadline))} ${dueBadge(m.deadline, false)}</span>` : ""}
+        ${m.verified ? "" : `<span class="warn" title="Référence ou date non retrouvée telle quelle dans la source">⚠ à vérifier</span>`}</div>
+      ${reasons || blockers ? `<ul>${reasons}${blockers}</ul>` : ""}
+      <div class="notice-actions"><a href="${esc(m.url)}" target="_blank" rel="noopener">Voir l'avis ↗</a>
+        <button type="button" class="link" data-dismiss="${m.id}">Masquer</button></div>
+    </div></article>`;
+}
+
+async function renderVeille() {
+  state.project = null;
+  document.querySelectorAll(".project-item.active").forEach((el) => el.classList.remove("active"));
+  $("#nav-veille").classList.add("on");
+  $("#main").innerHTML = `<div class="page">${mobileTop()}<p class="muted"><span class="spinner"></span>Chargement…</p></div>`;
+  let data;
+  try { data = await api("/api/veille"); } catch (error) {
+    $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="error-box">${esc(error.message)}</div></div>`;
+    return;
+  }
+  if (location.hash !== "#/veille") return;
+  const s = data.settings, chosen = new Set(s.countries);
+  const good = data.matches.filter((m) => (m.score ?? 0) >= 40), weak = data.matches.filter((m) => (m.score ?? 0) < 40);
+  const sources = data.sources.map((src) => `<li>${esc(src.label)} : `
+    + (src.last_run_at ? `dernier passage le ${esc(formatDate(src.last_run_at))}, ${src.last_items} nouveau(x) avis` : "jamais lu")
+    + (src.source === "dgcmef_bf" && src.cursor ? ` · dernier Quotidien lu : n°${esc(src.cursor)}` : "")
+    + (src.last_error ? ` · <span class="err">erreur : ${esc(src.last_error)}</span>` : "") + `</li>`).join("");
+  $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col">
+    <div class="veille-head"><h1 style="margin:0">Veille des appels d'offres</h1>
+      <p class="muted">Chaque matin, Plico lit les avis publiés (Banque mondiale ; Quotidien des marchés publics du Burkina)
+      et note ceux de tes pays selon « Mon entreprise ». La note est un avis : c'est toi qui décides.</p></div>
+    <details class="panel veille-settings" style="margin-top:16px" ${s.enabled ? "" : "open"}>
+      <summary style="margin:0"><b>Réglages</b> <span class="muted">· ${s.enabled ? `active, ${s.countries.length || "tous les"} pays` : "désactivée"}</span></summary>
+      ${data.has_profile ? "" : `<p class="warn" style="font-size:13.5px">Présente d'abord ton entreprise dans « Mon entreprise » :
+        c'est sur ce texte (activités, références) que se fait le tri.</p>`}
+      <label class="check-row" style="margin-top:10px"><input type="checkbox" id="watch-enabled" ${s.enabled ? "checked" : ""}>
+        Activer la veille du matin</label>
+      <p class="muted" style="font-size:13px;margin:10px 0 0">Pays visés (aucun coché : tous) :</p>
+      <div class="country-grid">${data.countries.map((c) => `<label><input type="checkbox" value="${esc(c)}" ${chosen.has(c) ? "checked" : ""}>${esc(c)}</label>`).join("")}</div>
+      <label class="field"><span>Mots-clés <span class="muted">(facultatif, en plus de ta présentation)</span></span>
+        <input id="watch-keywords" maxlength="1000" value="${esc(s.keywords || "")}" placeholder="maintenance informatique, réseaux, fourniture de matériel…"></label>
+      <div class="dialog-actions" style="justify-content:flex-start"><button class="primary" id="watch-save">Enregistrer</button></div>
+    </details>
+    <div class="suivi-actions"><button id="watch-run" ${s.enabled && data.has_profile ? "" : "disabled"}>Lancer la veille maintenant</button>
+      <span class="muted" id="watch-status"></span></div>
+    ${good.length ? good.map(noticeCard).join("")
+      : `<div class="panel" style="margin-top:12px"><p class="muted" style="margin:0">${s.enabled
+          ? "Aucun avis ouvert ne correspond pour l'instant. La veille repasse chaque matin."
+          : "Active la veille pour recevoir chaque matin les avis qui correspondent à ton entreprise."}</p></div>`}
+    ${weak.length ? `<details style="margin-top:12px"><summary>${weak.length} avis peu pertinents (note < 40)</summary>
+      ${weak.map(noticeCard).join("")}</details>` : ""}
+    ${sources ? `<h2 style="margin-top:22px">Sources</h2><ul class="source-list">${sources}</ul>` : ""}
+  </div></div>`;
+  $("#watch-save").addEventListener("click", async () => {
+    const countries = [...$("#main").querySelectorAll(".country-grid input:checked")].map((i) => i.value);
+    try {
+      await api("/api/veille/settings", {method: "PUT", json: {enabled: $("#watch-enabled").checked, countries,
+        keywords: $("#watch-keywords").value}});
+      showNotice("Réglages de veille enregistrés.");
+      renderVeille();
+    } catch (error) { showError(error.message); }
+  });
+  $("#watch-run").addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    $("#watch-status").innerHTML = `<span class="spinner"></span>Lecture des sources et tri… (une à deux minutes)`;
+    try {
+      const result = await runJob("/api/veille/refresh", {method: "POST"});
+      showNotice(`Veille terminée : ${result.scored} avis noté(s).`);
+      renderVeille();
+    } catch (error) { showError(error.message); e.target.disabled = false; $("#watch-status").textContent = ""; }
+  });
+  $("#main").onclick = async (e) => {  // un seul gestionnaire, même si la page est redessinée
+    const id = e.target.dataset?.dismiss;
+    if (!id) return;
+    try { await api(`/api/veille/${id}/dismiss`, {method: "POST"}); } catch (error) { return showError(error.message); }
+    e.target.closest(".notice-card").remove();
+  };
 }
 
 // --- Comptes : connexion, inscription sur invitation, mon compte, invitations ---------

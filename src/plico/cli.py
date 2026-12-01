@@ -164,6 +164,8 @@ def run() -> None:
                        help="Sans worker intégré (en production, le worker tourne à part : plico worker)")
     serve.add_argument("--proxy", action="store_true",
                        help="Derrière un proxy HTTPS (Caddy) : adresse et protocole lus dans ses en-têtes")
+    watch = commands.add_parser("veille", help="Collecte les avis en ligne et les trie (sinon : chaque matin)")
+    watch.add_argument("--user", help="E-mail du compte à trier (par défaut : tous ceux qui ont activé la veille)")
     commands.add_parser("worker", help="Traitements en arrière-plan (import, fiche) et rappels par e-mail")
     commands.add_parser("secret-key", help="Génère une clé PLICO_SECRET_KEY (chiffrement des clés d'IA)")
     args = parser.parse_args()
@@ -173,6 +175,34 @@ def run() -> None:
 
         print(f"PLICO_SECRET_KEY={new_secret_key()}")
         print("À mettre dans .env. Si elle change, les clés d'IA déjà enregistrées devront être ressaisies.")
+        return
+    if args.command == "veille":
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s - %(message)s")
+        from plico import veille as watch_module
+        from plico.web import create_app
+
+        app = create_app()
+        with connect(load_settings().database_url) as connection:
+            user = accounts.find_user(connection, args.user) if args.user else None
+            if args.user and user is None:
+                raise AppError(f"Aucun compte pour {args.user}.")
+            report = app.state.worker.run_veille(connection, user["id"] if user else None)
+            print(f"Nouveaux avis : {report['added']} · avis notés : {report['scored']}")
+            for source in watch_module.source_status(connection):
+                print(f"  {source['label']} : {source['last_items']} nouveaux"
+                      + (f" — erreur : {source['last_error']}" if source["last_error"] else "")
+                      + (f" — dernier lu : {source['cursor']}" if source["cursor"] else ""))
+            if user:
+                for match in watch_module.matches(connection, user["id"])[:10]:
+                    when = f"{match['deadline']:%d/%m/%Y}" if match["deadline"] else "date ?"
+                    score = match["score"] if match["score"] is not None else "?"
+                    print(f"\n[{score:>3}] {match['title'][:90]}")
+                    print(f"      {match['country']} · {match['buyer'] or '?'} · limite {when}")
+                    for reason in match["reasons"][:2]:
+                        print(f"      + {reason}")
+                    for blocker in match["blockers"][:2]:
+                        print(f"      ! {blocker}")
+                    print(f"      {match['url']}")
         return
     if args.command in ("serve", "worker"):
         import threading

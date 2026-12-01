@@ -215,7 +215,7 @@ def verify_claim(text: str, cited: list[int], sources: list[SearchResult]) -> di
     return {"sources": cited, "checks": [asdict(c) for c in checks], "status": status}
 
 
-def _consistent_iso(text: str, iso: str | None) -> str | None:
+def consistent_iso(text: str, iso: str | None) -> str | None:
     """La date normalisée n'est gardée que si elle correspond à la date recopiée."""
     if not iso:
         return None
@@ -250,7 +250,7 @@ def verify_fiche(fiche: Fiche, sources: list[SearchResult]) -> dict:
             data = value.model_dump()
             data.update(verify_claim(value.valeur, value.sources, sources))
             if isinstance(value, DateCle):
-                data["iso"] = _consistent_iso(value.valeur, value.iso)
+                data["iso"] = consistent_iso(value.valeur, value.iso)
             fields[key] = data
     return fields
 

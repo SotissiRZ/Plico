@@ -12,7 +12,8 @@ Comment :
 - une panne passagère (fournisseur d'IA surchargé, base injoignable) est réessayée plus tard,
   au plus MAX_ATTEMPTS fois ; une erreur définitive (PDF illisible…) échoue tout de suite ;
 - le message d'échec est celui que verrait l'utilisateur, jamais une trace technique ;
-- le worker envoie aussi les rappels d'échéances (plico/reminders.py).
+- le worker envoie aussi les rappels d'échéances (plico/reminders.py) et fait la veille du
+  matin (plico/veille.py).
 """
 import json
 import logging
@@ -21,13 +22,14 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from plico import accounts
+from plico import accounts, actions, veille
 from plico import db as store
 from plico.config import Settings
 from plico.errors import AppError, ServiceUnavailable, explain
@@ -40,6 +42,7 @@ RETRY_DELAY_SECONDS = 60
 LOCK_MINUTES = 30  # au-delà, la tâche « en cours » est considérée comme abandonnée
 IDLE_SECONDS = 1.0
 REMINDER_CHECK_SECONDS = 600
+VEILLE_CHECK_SECONDS = 600
 _COLUMNS = "id, user_id, project_id, kind, status, result, error, attempts, created_at, started_at, finished_at"
 
 
@@ -99,11 +102,13 @@ def _fail(connection: psycopg.Connection, job: dict, message: str, retry: bool) 
 class Worker:
     """Exécute les tâches. `embedder` et `generators` sont injectables (tests)."""
 
-    def __init__(self, settings: Settings, pdf_dir: Path, embedder_factory: Callable, generators):
+    def __init__(self, settings: Settings, pdf_dir: Path, embedder_factory: Callable, generators,
+                 fetcher_factory: Callable = veille.Fetcher, sources_factory: Callable = veille.default_sources):
         self.settings, self.pdf_dir = settings, pdf_dir
         self.embedder_factory = embedder_factory  # fonction -> embedder de Plico
         self.generators = generators  # keys.GeneratorResolver
-        self.last_reminder_check = 0.0
+        self.fetcher_factory, self.sources_factory = fetcher_factory, sources_factory
+        self.last_reminder_check = self.last_veille_check = 0.0
 
     # --- Les traitements -------------------------------------------------------------
 
@@ -128,8 +133,27 @@ class Worker:
             accounts.record_usage(connection, job["user_id"], "ia")
         return {"fiche": saved, "labels": LABELS}
 
+    def _veille(self, connection, job: dict) -> dict:
+        """Veille à la demande d'un compte : nouveaux avis, puis tri pour ce compte."""
+        return self.run_veille(connection, job["user_id"])
+
+    def run_veille(self, connection, user_id: int | None = None) -> dict:
+        """Collecte (commune), puis tri pour un compte ou pour tous ceux qui ont activé la veille.
+
+        Les bulletins sont lus avec le modèle de Plico ; le tri d'un compte utilise sa clé s'il en a une."""
+        added = veille.collect(connection, self.sources_factory(self.generators.platform()),
+                               self.fetcher_factory(), self.embedder_factory())
+        users = [user_id] if user_id else [row[0] for row in connection.execute(
+            "SELECT user_id FROM profiles WHERE watch_enabled ORDER BY user_id")]
+        scored = {}
+        for uid in users:
+            generator, _own_key = self.generators.for_user(connection, uid)
+            scored[uid] = veille.match_user(connection, uid, actions.get_profile(connection, uid),
+                                            self.embedder_factory(), generator)
+        return {"added": added, "scored": scored.get(user_id, sum(scored.values()))}
+
     def run(self, connection: psycopg.Connection, job: dict) -> None:
-        handlers = {"import": self._import, "fiche": self._fiche}
+        handlers = {"import": self._import, "fiche": self._fiche, "veille": self._veille}
         try:
             result = handlers[job["kind"]](connection, job)
         except Exception as error:
@@ -165,6 +189,20 @@ class Worker:
             if sent:
                 log.info("%s rappel(s) d'échéances envoyé(s)", sent)
 
+    def check_veille(self, connection: psycopg.Connection) -> None:
+        """Une veille par jour, après PLICO_VEILLE_HOUR ; plusieurs workers ne la font qu'une fois."""
+        if time.monotonic() - self.last_veille_check < VEILLE_CHECK_SECONDS:
+            return
+        self.last_veille_check = time.monotonic()
+        if datetime.now().astimezone().hour < self.settings.veille_hour or not veille.claim_daily_run(connection):
+            return
+        try:
+            report = self.run_veille(connection)
+            log.info("Veille du jour : %s nouveaux avis, %s notés", report["added"], report["scored"])
+        except Exception:
+            connection.rollback()
+            log.exception("Veille du jour interrompue")
+
     def run_forever(self, stop: threading.Event) -> None:
         log.info("Worker démarré : traitements en arrière-plan et rappels d'échéances")
         while not stop.is_set():
@@ -172,6 +210,7 @@ class Worker:
                 with store.connect(self.settings.database_url) as connection:
                     while not stop.is_set():
                         if not self.run_once(connection):
+                            self.check_veille(connection)
                             self.check_reminders(connection)
                             stop.wait(IDLE_SECONDS)
             except psycopg.OperationalError as error:  # base arrêtée : on attend qu'elle revienne

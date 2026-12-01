@@ -321,6 +321,57 @@ CREATE INDEX password_resets_user_idx ON password_resets (user_id, created_at);
 """
 
 
+def _migration_12(dimension: int) -> str:
+    return f"""
+    -- Veille : avis d'appels d'offres collectés en ligne, communs à tous les comptes.
+    CREATE TABLE notices (
+        id BIGSERIAL PRIMARY KEY,
+        source TEXT NOT NULL,          -- banque_mondiale, dgcmef_bf…
+        external_id TEXT NOT NULL,     -- identifiant chez la source : jamais deux fois le même avis
+        title TEXT NOT NULL,
+        buyer TEXT,
+        country TEXT,
+        notice_type TEXT,
+        reference TEXT,
+        published_on DATE,
+        deadline TIMESTAMPTZ,
+        url TEXT,
+        page INT,                      -- page du bulletin PDF, s'il y a lieu
+        summary TEXT NOT NULL,         -- texte qui sert au tri (et que lit le modèle)
+        verified BOOLEAN NOT NULL DEFAULT true,  -- référence et date retrouvées dans la source
+        embedding VECTOR({int(dimension)}),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (source, external_id)
+    );
+    CREATE INDEX notices_recent_idx ON notices (created_at DESC);
+    -- Où en est chaque source (dernier passage, dernier bulletin lu, dernière erreur).
+    CREATE TABLE source_state (
+        source TEXT PRIMARY KEY,
+        cursor TEXT,
+        last_run_at TIMESTAMPTZ,
+        last_items INT,
+        last_error TEXT
+    );
+    -- Résultat du tri pour un compte : note, raisons et points bloquants donnés par le modèle.
+    CREATE TABLE notice_matches (
+        user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        notice_id BIGINT NOT NULL REFERENCES notices(id) ON DELETE CASCADE,
+        similarity REAL NOT NULL,      -- proximité de sens avec le profil (première étape, sans IA)
+        score INT,                     -- note du modèle sur 100 (seconde étape)
+        reasons JSONB NOT NULL DEFAULT '[]',
+        blockers JSONB NOT NULL DEFAULT '[]',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        dismissed BOOLEAN NOT NULL DEFAULT false,
+        PRIMARY KEY (user_id, notice_id)
+    );
+    CREATE INDEX notice_matches_user_idx ON notice_matches (user_id, created_at DESC);
+    -- Réglages de veille, dans « Mon entreprise ».
+    ALTER TABLE profiles ADD COLUMN watch_enabled BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE profiles ADD COLUMN watch_countries TEXT[] NOT NULL DEFAULT '{{}}';
+    ALTER TABLE profiles ADD COLUMN watch_keywords TEXT;
+    """
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -335,6 +386,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (9, MIGRATION_9_ACCOUNTS),
         (10, MIGRATION_10_JOBS_KEYS_REMINDERS),
         (11, MIGRATION_11_PASSWORD_RESET),
+        (12, _migration_12(dimension)),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("
@@ -679,6 +731,13 @@ def replace_embeddings(
             connection.execute(
                 "CREATE INDEX chunks_embedding_idx ON chunks USING hnsw (embedding vector_cosine_ops)"
             )
+        # Avis de la veille : leurs vecteurs viennent de l'ancien modèle ; la veille les recalculera.
+        if connection.execute("SELECT to_regclass('notices')").fetchone()[0]:
+            if current != dimension:
+                connection.execute("ALTER TABLE notices DROP COLUMN embedding")
+                connection.execute(f"ALTER TABLE notices ADD COLUMN embedding VECTOR({int(dimension)})")
+            else:
+                connection.execute("UPDATE notices SET embedding = NULL")
         connection.execute(
             "INSERT INTO index_info (id, embedding_model, dimension) VALUES (1, %s, %s) "
             "ON CONFLICT (id) DO UPDATE SET embedding_model = EXCLUDED.embedding_model, "

@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from plico import accounts, actions, jobs
+from plico import accounts, actions, jobs, veille
 from plico import db as store
 from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import Generator
@@ -167,6 +167,12 @@ class AiKey(BaseModel):
     provider: str = Field(min_length=2, max_length=40)
     model: str = Field(min_length=1, max_length=200)
     api_key: str = Field(min_length=8, max_length=500)
+
+
+class WatchSettings(BaseModel):
+    enabled: bool
+    countries: list[str] = Field(default_factory=list, max_length=40)
+    keywords: str | None = Field(default=None, max_length=1000)
 
 
 class AccountSettings(BaseModel):
@@ -743,6 +749,47 @@ def create_app(
     def save_profile(body: Profile, connection=Depends(db), user=Depends(current_user)) -> dict:
         return actions.save_profile(connection, user["id"],
                                     **{k: (v or "").strip() for k, v in body.model_dump().items()})
+
+    # --- Veille : les avis en ligne qui correspondent à l'entreprise ---------------------
+
+    @app.get("/api/veille")
+    def watch(user=Depends(current_user), connection=Depends(db)) -> dict:
+        profile = actions.get_profile(connection, user["id"])
+        return {"matches": veille.matches(connection, user["id"]), "sources": veille.source_status(connection),
+                "settings": {"enabled": profile["watch_enabled"], "countries": profile["watch_countries"],
+                             "keywords": profile["watch_keywords"]},
+                "has_profile": bool(veille.watch_text(profile).strip()), "countries": list(veille.COUNTRIES)}
+
+    @app.put("/api/veille/settings")
+    def watch_settings(body: WatchSettings, user=Depends(current_user), connection=Depends(db)) -> dict:
+        unknown = [c for c in body.countries if c not in veille.COUNTRIES]
+        if unknown:
+            raise HTTPException(422, f"Pays inconnus : {', '.join(unknown)}")
+        profile = actions.save_watch(connection, user["id"], body.enabled, body.countries,
+                                     (body.keywords or "").strip())
+        return {"enabled": profile["watch_enabled"], "countries": profile["watch_countries"],
+                "keywords": profile["watch_keywords"]}
+
+    @app.post("/api/veille/refresh")
+    def watch_refresh(user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
+        """Veille tout de suite (sinon : chaque matin) : nouveaux avis, puis tri pour ce compte."""
+        profile = actions.get_profile(connection, user["id"])
+        if not profile["watch_enabled"] or not veille.watch_text(profile).strip():
+            raise AppError("Active la veille et présente ton entreprise dans « Mon entreprise » d'abord.", 422)
+        _generator, own_key = generators.for_user(connection, user["id"])
+        if not own_key:
+            accounts.check_quota(connection, user, "ia", 1, limits)
+            accounts.record_usage(connection, user["id"], "ia")
+        return start(connection, user, None, "veille", {})
+
+    @app.post("/api/veille/{notice_id}/dismiss")
+    def watch_dismiss(notice_id: int, user=Depends(current_user), connection=Depends(db)) -> dict:
+        updated = connection.execute("UPDATE notice_matches SET dismissed = true WHERE user_id = %s AND notice_id = %s",
+                                     (user["id"], notice_id)).rowcount
+        connection.commit()
+        if not updated:
+            raise HTTPException(404, "Avis introuvable")
+        return {"dismissed": notice_id}
 
     @app.get("/api/upcoming")
     def upcoming(days: int = 30, connection=Depends(db), user=Depends(current_user)) -> list[dict]:

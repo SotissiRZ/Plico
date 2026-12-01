@@ -466,13 +466,26 @@ MAX_PROFILE_CHARS = 5000
 
 def get_profile(connection: psycopg.Connection, user_id: int | None) -> dict:
     """« Mon entreprise » d'un compte (vide s'il n'est pas rempli)."""
-    empty = {"name": None, "signatory": None, "description": None, "updated_at": None}
+    empty = {"name": None, "signatory": None, "description": None, "updated_at": None,
+             "watch_enabled": False, "watch_countries": [], "watch_keywords": None}
     if user_id is None:
         return empty
     with connection.cursor(row_factory=dict_row) as cursor:
-        profile = cursor.execute("SELECT name, signatory, description, updated_at FROM profiles "
-                                 "WHERE user_id = %s", (user_id,)).fetchone()
+        profile = cursor.execute("SELECT name, signatory, description, updated_at, watch_enabled, watch_countries, "
+                                 "watch_keywords FROM profiles WHERE user_id = %s", (user_id,)).fetchone()
     return profile or empty
+
+
+def save_watch(connection: psycopg.Connection, user_id: int, enabled: bool, countries: list[str],
+               keywords: str | None) -> dict:
+    """Réglages de la veille (dans « Mon entreprise ») : active ou non, pays visés, mots-clés."""
+    connection.execute(
+        "INSERT INTO profiles (user_id, watch_enabled, watch_countries, watch_keywords) VALUES (%s, %s, %s, %s) "
+        "ON CONFLICT (user_id) DO UPDATE SET watch_enabled = EXCLUDED.watch_enabled, "
+        "watch_countries = EXCLUDED.watch_countries, watch_keywords = EXCLUDED.watch_keywords, updated_at = now()",
+        (user_id, enabled, countries, keywords or None))
+    connection.commit()
+    return get_profile(connection, user_id)
 
 
 def save_profile(connection: psycopg.Connection, user_id: int, **fields) -> dict:

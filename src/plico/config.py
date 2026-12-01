@@ -56,6 +56,7 @@ class Settings:
     smtp_from: str = "Plico <plico@localhost>"
     public_url: str = "http://127.0.0.1:8000"  # adresse du site, pour les liens dans les e-mails
     reminder_hour: int = 8  # heure locale du récapitulatif quotidien
+    veille_hour: int = 6  # heure locale de la collecte quotidienne des avis (avant les rappels)
 
     @property
     def limits(self) -> dict[str, int]:
@@ -111,4 +112,5 @@ def load_settings() -> Settings:
         smtp_from=_env("SMTP_FROM", default="Plico <plico@localhost>"),
         public_url=_env("PLICO_PUBLIC_URL", default="http://127.0.0.1:8000").rstrip("/"),
         reminder_hour=int(_env("PLICO_REMINDER_HOUR", default="8")),
+        veille_hour=int(_env("PLICO_VEILLE_HOUR", default="6")),
     )

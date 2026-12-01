@@ -4,6 +4,7 @@
 
 ## Déjà en place
 
+- **Veille des appels d'offres** : chaque matin, collecte des avis en ligne (Banque mondiale pour le Maroc et l'Afrique francophone ; Quotidien des marchés publics du Burkina Faso, lu par le modèle et vérifié page par page), puis tri selon « Mon entreprise » : note sur 100, raisons et points bloquants
 - **Prêt pour la production** : traitements longs (import, OCR, fiche) en arrière-plan par un worker, rappels d'échéances par e-mail, clé d'IA personnelle chiffrée (sans quota), image Docker, HTTPS automatique (Caddy), sauvegardes quotidiennes
 - **Comptes** : inscription sur invitation (bêta fermée), connexion par e-mail et mot de passe ; chaque utilisateur ne voit que ses projets et leurs données ; quotas par jour ; mot de passe oublié (lien par e-mail) ; suppression du compte et de toutes ses données
 - Projets : un par appel d'offres, avec rôle (soumissionnaire ou acheteur), statut, référence, maître d'ouvrage, date limite ; recherche et questions limitées au projet ouvert
@@ -38,7 +39,10 @@ Le projet sert aussi à apprendre l'IA agentique : il est construit étape par �
 | 4b. Actions | Rédaction de documents (export Word), aide au go / no-go, profil de l'entreprise | Fait |
 | 5a. Comptes | Invitations, connexion, cloisonnement par compte, quotas, suppression du compte | Fait |
 | 5b. Production | Image Docker, HTTPS, traitements en arrière-plan, rappels par e-mail, sauvegardes, clé d'IA personnelle | Fait |
-| 5c. Mise en ligne | Serveur avec Docker, nom de domaine, service d'e-mails, déploiement | À faire |
+| 5c. Mise en ligne | Serveur avec Docker, nom de domaine, service d'e-mails, déploiement | Plus tard |
+| 6a. Veille : collecte et tri | Avis en ligne (Banque mondiale, Quotidien du Burkina), tri par compte, page Veille | Fait |
+| 6b. Veille : récapitulatif | E-mail du matin, « Créer le projet » depuis un avis | À faire |
+| 6c. Dossier de réponse | Pièces permanentes, assemblage, « prêt à déposer » (dépôt par l'utilisateur) | À faire |
 
 ## Installation
 
@@ -279,6 +283,25 @@ docker compose -f docker-compose.prod.yml run --rm -v "$PWD/backups:/backups" --
 ```
 
 Vérifié en local : composition complète avec Caddy (domaine `localhost`), HTTPS, connexion, import traité par le worker, recherche, et commandes de sauvegarde.
+
+## Veille des appels d'offres
+
+Dans la barre latérale, « Veille des appels d'offres » : active la veille, choisis tes pays (Maroc et 23 pays ou régions d'Afrique francophone), ajoute des mots-clés si besoin. Le tri se fait sur ta présentation dans « Mon entreprise ». Chaque matin (`PLICO_VEILLE_HOUR`, 6 h par défaut), le worker collecte les nouveaux avis puis les note pour chaque compte ; « Lancer la veille maintenant » le fait tout de suite. En ligne de commande : `python -m plico veille --user ton@email`.
+
+**Sources** (`plico/veille.py`), choisies parce qu'elles l'autorisent :
+
+| Source | Accès | Lecture |
+| --- | --- | --- |
+| Banque mondiale | API publique, sans clé | Avis publiés depuis le dernier passage (14 jours au premier), sans les attributions |
+| Burkina Faso, Quotidien des marchés publics (DGCMEF) | PDF officiel, liste publique | Le modèle lit le bulletin et relève les avis ouverts (pas les résultats) avec leur page ; Plico vérifie que la référence et la date limite sont bien sur cette page, sinon l'avis est marqué « à vérifier » |
+
+Ne sont **pas** collectés : le portail marocain des marchés publics et la Banque africaine de développement refusent les accès automatiques (réponse 403) ; Plico ne contourne pas un refus. Pistes : un accord avec la TGR, ou la lecture des alertes e-mail des portails. Constat du premier essai : le site de la DGCMEF n'a pas publié de Quotidien depuis le n° 4514 (21 octobre 2026) ; la Banque mondiale publie surtout des missions de conseil, et peu d'avis par pays. Le vrai volume est dans les bulletins nationaux.
+
+**Collecte polie** : `robots.txt` lu et respecté (site en panne : rien n'est lu), identité déclarée (`User-Agent: Plico/0.1`), une seconde entre deux requêtes. Une source en panne n'arrête pas les autres ; son erreur s'affiche sous la liste des avis. Les avis sont communs à tous les comptes (une seule collecte), le tri est propre à chacun.
+
+**Tri en deux temps**, pour que le coût reste bas :
+1. Sans IA générative : pays visés, avis encore ouverts, puis proximité de sens entre le profil et chaque avis (embeddings ; seuls le titre et le début de l'avis, par lots courts, pour rester sous les quotas par minute des offres gratuites).
+2. Le modèle ne note que les 20 avis les plus proches (par lots de 10) : note sur 100, raisons, points bloquants. Un avis déjà noté ne l'est plus. Le tri d'un compte utilise sa clé d'IA personnelle s'il en a une ; « Lancer la veille maintenant » compte pour une requête à l'IA.
 
 ## Production : choix techniques
 
