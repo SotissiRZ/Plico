@@ -171,6 +171,7 @@ class AiKey(BaseModel):
 
 class WatchSettings(BaseModel):
     enabled: bool
+    email: bool = True  # e-mail du matin
     countries: list[str] = Field(default_factory=list, max_length=40)
     keywords: str | None = Field(default=None, max_length=1000)
 
@@ -307,12 +308,16 @@ def create_app(
         legacy = pdf_dir / document["filename"]
         return path if path.is_file() or not legacy.is_file() else legacy
 
-    def start(connection, user: dict, project_id: int | None, kind: str, payload: dict) -> JSONResponse:
-        """Met une tâche en file et répond aussitôt (202) ; la page suit /api/jobs/{id}."""
+    def queue(connection, user: dict, project_id: int | None, kind: str, payload: dict) -> dict:
+        """Met une tâche en file ; la page suit /api/jobs/{id}."""
         job = jobs.enqueue(connection, user["id"], project_id, kind, payload)
         if inline_jobs:
             worker.run_once(connection, job["id"])
-        return JSONResponse(jsonable(jobs.get_job(connection, job["id"])), 202)
+        return jsonable(jobs.get_job(connection, job["id"]))
+
+    def start(connection, user: dict, project_id: int | None, kind: str, payload: dict) -> JSONResponse:
+        """Met une tâche en file et répond aussitôt (202)."""
+        return JSONResponse(queue(connection, user, project_id, kind, payload), 202)
 
     def check_status(role: str, status: str | None) -> None:
         if status is not None and status not in store.STATUSES[role]:
@@ -757,7 +762,8 @@ def create_app(
         profile = actions.get_profile(connection, user["id"])
         return {"matches": veille.matches(connection, user["id"]), "sources": veille.source_status(connection),
                 "settings": {"enabled": profile["watch_enabled"], "countries": profile["watch_countries"],
-                             "keywords": profile["watch_keywords"]},
+                             "keywords": profile["watch_keywords"], "email": profile["watch_email"]},
+                "email_enabled": bool(settings.smtp_host),
                 "has_profile": bool(veille.watch_text(profile).strip()), "countries": list(veille.COUNTRIES)}
 
     @app.put("/api/veille/settings")
@@ -766,9 +772,9 @@ def create_app(
         if unknown:
             raise HTTPException(422, f"Pays inconnus : {', '.join(unknown)}")
         profile = actions.save_watch(connection, user["id"], body.enabled, body.countries,
-                                     (body.keywords or "").strip())
+                                     (body.keywords or "").strip(), body.email)
         return {"enabled": profile["watch_enabled"], "countries": profile["watch_countries"],
-                "keywords": profile["watch_keywords"]}
+                "keywords": profile["watch_keywords"], "email": profile["watch_email"]}
 
     @app.post("/api/veille/refresh")
     def watch_refresh(user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
@@ -781,6 +787,34 @@ def create_app(
             accounts.check_quota(connection, user, "ia", 1, limits)
             accounts.record_usage(connection, user["id"], "ia")
         return start(connection, user, None, "veille", {})
+
+    @app.post("/api/veille/{notice_id}/project", status_code=201)
+    def watch_project(notice_id: int, user=Depends(current_user), connection=Depends(db)) -> dict:
+        """Avis -> projet : informations reprises de l'avis, avis importé comme premier document,
+        deux premières tâches au suivi. Un clic de l'utilisateur : rien n'est fait sans lui."""
+        match = connection.execute("SELECT project_id FROM notice_matches WHERE user_id = %s AND notice_id = %s",
+                                   (user["id"], notice_id)).fetchone()
+        notice = veille.get_notice(connection, notice_id) if match else None
+        if notice is None:
+            raise HTTPException(404, "Avis introuvable")
+        existing = store.get_project(connection, match[0]) if match[0] else None
+        if existing and existing["owner_id"] == user["id"]:
+            return {"project": existing, "job": None, "existing": True}  # déjà créé : on l'ouvre
+        accounts.check_quota(connection, user, "pages", 2, limits)
+        project = store.create_project(
+            connection, owner_id=user["id"], name=notice["title"][:200], role="soumissionnaire", market_type="public",
+            reference=(notice["reference"] or "")[:200] or None, organization=(notice["buyer"] or "")[:300] or None,
+            deadline=notice["deadline"],
+            notes=f"Créé depuis la veille ({veille.SOURCES.get(notice['source'], notice['source'])}) : {notice['url']}")
+        if notice["deadline"]:
+            actions.create_task(connection, project["id"], "echeance", "Date limite de dépôt des offres", notice["deadline"])
+        actions.create_task(connection, project["id"], "tache", "Obtenir le dossier d'appel d'offres complet (DAO)"
+                            + (f" auprès de {notice['buyer']}" if notice["buyer"] else ""))
+        connection.execute("UPDATE notice_matches SET project_id = %s WHERE user_id = %s AND notice_id = %s",
+                           (project["id"], user["id"], notice_id))
+        connection.commit()
+        job = queue(connection, user, project["id"], "notice_import", {"notice_id": notice_id})
+        return {"project": store.get_project(connection, project["id"]), "job": job, "existing": False}
 
     @app.post("/api/veille/{notice_id}/dismiss")
     def watch_dismiss(notice_id: int, user=Depends(current_user), connection=Depends(db)) -> dict:

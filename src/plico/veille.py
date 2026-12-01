@@ -15,6 +15,7 @@ correspondent à chaque entreprise.
      points bloquants. Le modèle conseille ; c'est l'utilisateur qui décide d'y aller.
 """
 import html
+import io
 import logging
 import re
 import time
@@ -414,11 +415,122 @@ def matches(connection: psycopg.Connection, user_id: int, days: int = 30) -> lis
     with connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(
             """SELECT n.id, n.source, n.title, n.buyer, n.country, n.notice_type, n.reference, n.published_on,
-                      n.deadline, n.url, n.page, n.verified, m.score, m.similarity, m.reasons, m.blockers, m.created_at
+                      n.deadline, n.url, n.page, n.verified, m.score, m.similarity, m.reasons, m.blockers, m.created_at,
+                      m.project_id
                FROM notice_matches m JOIN notices n ON n.id = m.notice_id
                WHERE m.user_id = %s AND NOT m.dismissed AND m.created_at > now() - make_interval(days => %s)
                  AND (n.deadline IS NULL OR n.deadline > now())
                ORDER BY m.score DESC NULLS LAST, m.similarity DESC""", (user_id, days)).fetchall()
+
+
+# --- E-mail du matin ----------------------------------------------------------------------------
+
+DIGEST_THRESHOLD = 50  # note minimale pour figurer dans l'e-mail
+DIGEST_LIMIT = 10
+
+
+def digest(items: list[dict], public_url: str) -> tuple[str, str]:
+    """Objet et texte de l'e-mail : les meilleurs avis, avec leur raison principale et leur risque."""
+    subject = f"Plico : {len(items)} appel{'s' if len(items) > 1 else ''} d'offres pour vous ce matin"
+    lines = ["Bonjour,", "", "Voici les nouveaux avis qui correspondent le mieux à votre entreprise :"]
+    for item in items:
+        when = f"date limite {item['deadline'].astimezone():%d/%m/%Y}" if item["deadline"] else "date limite à vérifier"
+        lines += ["", f"[{item['score']}/100] {item['title']}",
+                  f"  {item['country']} · {item['buyer'] or 'acheteur à vérifier'} · {when}"]
+        if item["reasons"]:
+            lines.append(f"  + {item['reasons'][0]}")
+        if item["blockers"]:
+            lines.append(f"  ! {item['blockers'][0]}")
+        lines.append(f"  Avis : {item['url']}")
+    lines += ["", f"Tous les avis, et « Créer le projet » : {public_url}/#/veille", "",
+              "La note est un avis de Plico : vérifiez toujours l'avis officiel.",
+              "Cet e-mail se désactive dans Plico, « Veille des appels d'offres ».", "", "— Plico"]
+    return subject, "\n".join(lines)
+
+
+def send_digest(connection: psycopg.Connection, settings, user_id: int, email: str) -> int:
+    """Envoie les meilleurs avis notés pour ce compte et jamais envoyés. Renvoie leur nombre."""
+    from plico.mail import send_mail
+
+    with connection.cursor(row_factory=dict_row) as cursor:
+        items = cursor.execute(
+            """SELECT n.id, n.title, n.buyer, n.country, n.deadline, n.url, m.score, m.reasons, m.blockers
+               FROM notice_matches m JOIN notices n ON n.id = m.notice_id
+               WHERE m.user_id = %s AND m.notified_at IS NULL AND NOT m.dismissed AND m.score >= %s
+                 AND (n.deadline IS NULL OR n.deadline > now())
+               ORDER BY m.score DESC LIMIT %s""", (user_id, DIGEST_THRESHOLD, DIGEST_LIMIT)).fetchall()
+    if not items:
+        return 0  # pas de bon avis ce matin : pas d'e-mail
+    subject, body = digest(items, settings.public_url)
+    send_mail(settings, email, subject, body)
+    connection.execute("UPDATE notice_matches SET notified_at = now() WHERE user_id = %s AND notice_id = ANY(%s)",
+                       (user_id, [item["id"] for item in items]))
+    connection.commit()
+    return len(items)
+
+
+# --- « Créer le projet » : l'avis devient le premier document du projet ----------------------------
+
+def _html_paragraphs(value: str | None) -> str:
+    """HTML -> texte, en gardant les paragraphes et les retours à la ligne."""
+    text = re.sub(r"(?i)<br\s*/?>|</p>|</li>|</h\d>|</tr>", "\n", value or "")
+    text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+    return "\n".join(re.sub(r"[ \t ]+", " ", line).strip() for line in text.splitlines() if line.strip())
+
+
+def text_pdf(title: str, header: list[str], body: str) -> bytes:
+    """Un PDF simple et lisible (avis venu d'une API) : titre, informations, puis le texte.
+
+    Story fait couler le texte sur autant de pages qu'il faut (insert_textbox, lui, n'écrit RIEN
+    quand le texte déborde du cadre), avec des polices qui ont accents et ponctuation française."""
+    content = (f"<h2>{html.escape(title)}</h2>"
+               + "".join(f'<p style="font-size:9pt;color:#555">{html.escape(line)}</p>' for line in header)
+               + "<hr/>" + "".join(f"<p>{html.escape(p)}</p>" for p in body.split("\n") if p.strip()))
+    story = pymupdf.Story(html=f'<body style="font-family:sans-serif;font-size:10pt">{content}</body>')
+    buffer = io.BytesIO()
+    writer = pymupdf.DocumentWriter(buffer)
+    page_box = pymupdf.paper_rect("a4")
+    more = True
+    while more:
+        device = writer.begin_page(page_box)
+        more, _ = story.place(page_box + (50, 50, -50, -50))
+        story.draw(device)
+        writer.end_page()
+    writer.close()
+    return buffer.getvalue()
+
+
+def _filename(notice: dict) -> str:
+    slug = re.sub(r"[^A-Za-z0-9-]+", "-", notice.get("reference") or notice["external_id"]).strip("-")[:60]
+    return f"Avis-{slug or notice['id']}.pdf"
+
+
+def notice_document(fetcher: Fetcher, notice: dict) -> tuple[str, bytes]:
+    """Le document de l'avis, à importer dans le projet : la page du bulletin officiel (et la suivante,
+    un avis tenant souvent sur deux pages), ou le texte complet de l'avis de la Banque mondiale."""
+    if notice["source"] == DgcmefSource.name and notice.get("page"):
+        bulletin = fetcher.get(notice["url"].split("#")[0]).content
+        with pymupdf.open(stream=bulletin, filetype="pdf") as source, pymupdf.open() as extract:
+            first = notice["page"] - 1
+            extract.insert_pdf(source, from_page=first, to_page=min(first + 1, source.page_count - 1))
+            return _filename(notice), extract.tobytes()
+    body = notice["summary"]
+    if notice["source"] == WorldBankSource.name:
+        rows = fetcher.get(WorldBankSource.url, format="json", id=notice["external_id"],
+                           fl="id,notice_text").json().get("procnotices") or []
+        if rows and rows[0].get("notice_text"):
+            body = _html_paragraphs(rows[0]["notice_text"])
+    header = [f"Source : {SOURCES.get(notice['source'], notice['source'])} — {notice['url']}",
+              f"Pays : {notice.get('country') or '?'} · Acheteur : {notice.get('buyer') or '?'}",
+              f"Référence : {notice.get('reference') or '?'} · Type : {notice.get('notice_type') or '?'}",
+              "Date limite : " + (f"{notice['deadline'].astimezone():%d/%m/%Y %H:%M}" if notice.get("deadline") else "?")]
+    return _filename(notice), text_pdf(notice["title"], header, body)
+
+
+def get_notice(connection: psycopg.Connection, notice_id: int) -> dict | None:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute("SELECT id, source, external_id, title, buyer, country, notice_type, reference, deadline, "
+                              "url, page, summary FROM notices WHERE id = %s", (notice_id,)).fetchone()
 
 
 def source_status(connection: psycopg.Connection) -> list[dict]:

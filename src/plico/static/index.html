@@ -648,7 +648,11 @@ async function api(path, options = {}) {
 // Traitement long (import, fiche) : le serveur répond tout de suite par une tâche, faite en
 // arrière-plan ; on la suit jusqu'au bout. `onWait` reçoit la tâche à chaque nouvelle.
 async function runJob(path, options, onWait) {
-  let job = await api(path, options);
+  return waitJob(await api(path, options), onWait);
+}
+
+// Suivre une tâche déjà lancée (par exemple l'import de l'avis après « Créer le projet »).
+async function waitJob(job, onWait) {
   const started = Date.now();
   while (job.status === "queued" || job.status === "running") {
     onWait?.(job);
@@ -1986,9 +1990,35 @@ function noticeCard(m) {
         ${m.deadline ? `<span>Limite : ${esc(formatDue(m.deadline))} ${dueBadge(m.deadline, false)}</span>` : ""}
         ${m.verified ? "" : `<span class="warn" title="Référence ou date non retrouvée telle quelle dans la source">⚠ à vérifier</span>`}</div>
       ${reasons || blockers ? `<ul>${reasons}${blockers}</ul>` : ""}
-      <div class="notice-actions"><a href="${esc(m.url)}" target="_blank" rel="noopener">Voir l'avis ↗</a>
+      <div class="notice-actions">
+        ${m.project_id ? `<a href="#/p/${m.project_id}">Ouvrir le projet →</a>`
+          : `<button type="button" class="primary compact" data-create="${m.id}">Créer le projet</button>`}
+        <a href="${esc(m.url)}" target="_blank" rel="noopener">Voir l'avis ↗</a>
         <button type="button" class="link" data-dismiss="${m.id}">Masquer</button></div>
     </div></article>`;
+}
+
+// « Créer le projet » : le projet est créé, l'avis importé en arrière-plan, puis la fiche lancée.
+async function createFromNotice(button) {
+  button.disabled = true;
+  button.textContent = "Création…";
+  let result;
+  try { result = await api(`/api/veille/${button.dataset.create}/project`, {method: "POST"}); }
+  catch (error) { showError(error.message); button.disabled = false; button.textContent = "Créer le projet"; return; }
+  const projectId = result.project.id;
+  await loadProjects();
+  location.hash = `#/p/${projectId}/documents`;
+  if (!result.job) return;
+  showNotice("Projet créé : l'avis est en cours d'import, la fiche suivra.");
+  try {
+    await waitJob(result.job);
+    if (state.project?.id === projectId) {
+      state.documents = await api(`/api/projects/${projectId}/documents`);
+      rerenderProject();
+    }
+    await runFiche(projectId);
+    showNotice("Avis importé et fiche de synthèse prête : vérifie-la, puis obtiens le dossier complet (DAO).");
+  } catch (error) { showError(`Import de l'avis : ${error.message}`); }
 }
 
 async function renderVeille() {
@@ -2018,6 +2048,9 @@ async function renderVeille() {
         c'est sur ce texte (activités, références) que se fait le tri.</p>`}
       <label class="check-row" style="margin-top:10px"><input type="checkbox" id="watch-enabled" ${s.enabled ? "checked" : ""}>
         Activer la veille du matin</label>
+      <label class="check-row"><input type="checkbox" id="watch-email" ${s.email ? "checked" : ""}>
+        Recevoir chaque matin par e-mail les meilleurs nouveaux avis (note de 50 ou plus)
+        ${data.email_enabled ? "" : `<span class="muted">— envoi d'e-mails pas encore configuré sur ce serveur</span>`}</label>
       <p class="muted" style="font-size:13px;margin:10px 0 0">Pays visés (aucun coché : tous) :</p>
       <div class="country-grid">${data.countries.map((c) => `<label><input type="checkbox" value="${esc(c)}" ${chosen.has(c) ? "checked" : ""}>${esc(c)}</label>`).join("")}</div>
       <label class="field"><span>Mots-clés <span class="muted">(facultatif, en plus de ta présentation)</span></span>
@@ -2038,7 +2071,7 @@ async function renderVeille() {
     const countries = [...$("#main").querySelectorAll(".country-grid input:checked")].map((i) => i.value);
     try {
       await api("/api/veille/settings", {method: "PUT", json: {enabled: $("#watch-enabled").checked, countries,
-        keywords: $("#watch-keywords").value}});
+        keywords: $("#watch-keywords").value, email: $("#watch-email").checked}});
       showNotice("Réglages de veille enregistrés.");
       renderVeille();
     } catch (error) { showError(error.message); }
@@ -2053,6 +2086,7 @@ async function renderVeille() {
     } catch (error) { showError(error.message); e.target.disabled = false; $("#watch-status").textContent = ""; }
   });
   $("#main").onclick = async (e) => {  // un seul gestionnaire, même si la page est redessinée
+    if (e.target.dataset?.create) return createFromNotice(e.target);
     const id = e.target.dataset?.dismiss;
     if (!id) return;
     try { await api(`/api/veille/${id}/dismiss`, {method: "POST"}); } catch (error) { return showError(error.message); }

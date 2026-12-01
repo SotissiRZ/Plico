@@ -372,6 +372,15 @@ def _migration_12(dimension: int) -> str:
     """
 
 
+MIGRATION_13_WATCH_DIGEST_AND_PROJECTS = """
+-- E-mail du matin : les meilleurs nouveaux avis, une seule fois chacun.
+ALTER TABLE profiles ADD COLUMN watch_email BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE notice_matches ADD COLUMN notified_at TIMESTAMPTZ;
+-- « Créer le projet » depuis un avis : le projet créé, pour l'ouvrir au lieu d'en refaire un.
+ALTER TABLE notice_matches ADD COLUMN project_id BIGINT REFERENCES projects(id) ON DELETE SET NULL;
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -387,6 +396,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (10, MIGRATION_10_JOBS_KEYS_REMINDERS),
         (11, MIGRATION_11_PASSWORD_RESET),
         (12, _migration_12(dimension)),
+        (13, MIGRATION_13_WATCH_DIGEST_AND_PROJECTS),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("

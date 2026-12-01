@@ -145,15 +145,32 @@ class Worker:
                                self.fetcher_factory(), self.embedder_factory())
         users = [user_id] if user_id else [row[0] for row in connection.execute(
             "SELECT user_id FROM profiles WHERE watch_enabled ORDER BY user_id")]
-        scored = {}
+        scored, mailed = {}, 0
         for uid in users:
             generator, _own_key = self.generators.for_user(connection, uid)
-            scored[uid] = veille.match_user(connection, uid, actions.get_profile(connection, uid),
-                                            self.embedder_factory(), generator)
-        return {"added": added, "scored": scored.get(user_id, sum(scored.values()))}
+            profile = actions.get_profile(connection, uid)
+            scored[uid] = veille.match_user(connection, uid, profile, self.embedder_factory(), generator)
+            if user_id is None and profile["watch_email"]:  # e-mail du matin : veille quotidienne seulement
+                email = connection.execute("SELECT email FROM users WHERE id = %s", (uid,)).fetchone()[0]
+                try:
+                    mailed += bool(veille.send_digest(connection, self.settings, uid, email))
+                except OSError as error:  # serveur d'e-mails injoignable : les avis restent à envoyer
+                    log.warning("E-mail de veille non envoyé à %s : %s", email, error)
+        return {"added": added, "scored": scored.get(user_id, sum(scored.values())), "mailed": mailed}
+
+    def _notice_import(self, connection, job: dict) -> dict:
+        """« Créer le projet » : l'avis devient le premier document du projet, puis est indexé."""
+        notice = veille.get_notice(connection, job["payload"]["notice_id"])
+        if notice is None:
+            raise AppError("Cet avis n'est plus disponible.", 410)
+        filename, content = veille.notice_document(self.fetcher_factory(), notice)
+        staged, relative = stage_upload(self.pdf_dir, job["project_id"], filename)
+        staged.write_bytes(content)
+        return self._import(connection, {**job, "payload": {"staged": relative, "filename": filename}})
 
     def run(self, connection: psycopg.Connection, job: dict) -> None:
-        handlers = {"import": self._import, "fiche": self._fiche, "veille": self._veille}
+        handlers = {"import": self._import, "fiche": self._fiche, "veille": self._veille,
+                    "notice_import": self._notice_import}
         try:
             result = handlers[job["kind"]](connection, job)
         except Exception as error:
@@ -166,7 +183,7 @@ class Worker:
             else:
                 log.warning("Tâche %s (%s) : %s", job["id"], job["kind"], known)
                 _fail(connection, job, str(known), retry=isinstance(known, ServiceUnavailable))
-            if job["kind"] == "import" and not isinstance(known, ServiceUnavailable):
+            if job["kind"] == "import" and not isinstance(known, ServiceUnavailable) and "staged" in job["payload"]:
                 shutil.rmtree((self.pdf_dir / job["payload"]["staged"]).parent, ignore_errors=True)
             return
         _finish(connection, job["id"], result)

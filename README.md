@@ -4,7 +4,7 @@
 
 ## Déjà en place
 
-- **Veille des appels d'offres** : chaque matin, collecte des avis en ligne (Banque mondiale pour le Maroc et l'Afrique francophone ; Quotidien des marchés publics du Burkina Faso, lu par le modèle et vérifié page par page), puis tri selon « Mon entreprise » : note sur 100, raisons et points bloquants
+- **Veille des appels d'offres** : chaque matin, collecte des avis en ligne (Banque mondiale pour le Maroc et l'Afrique francophone ; Quotidien des marchés publics du Burkina Faso, lu par le modèle et vérifié page par page), puis tri selon « Mon entreprise » : note sur 100, raisons et points bloquants ; e-mail du matin avec les meilleurs avis ; « Créer le projet » depuis un avis (avis importé, fiche lancée, premières tâches)
 - **Prêt pour la production** : traitements longs (import, OCR, fiche) en arrière-plan par un worker, rappels d'échéances par e-mail, clé d'IA personnelle chiffrée (sans quota), image Docker, HTTPS automatique (Caddy), sauvegardes quotidiennes
 - **Comptes** : inscription sur invitation (bêta fermée), connexion par e-mail et mot de passe ; chaque utilisateur ne voit que ses projets et leurs données ; quotas par jour ; mot de passe oublié (lien par e-mail) ; suppression du compte et de toutes ses données
 - Projets : un par appel d'offres, avec rôle (soumissionnaire ou acheteur), statut, référence, maître d'ouvrage, date limite ; recherche et questions limitées au projet ouvert
@@ -41,7 +41,7 @@ Le projet sert aussi à apprendre l'IA agentique : il est construit étape par �
 | 5b. Production | Image Docker, HTTPS, traitements en arrière-plan, rappels par e-mail, sauvegardes, clé d'IA personnelle | Fait |
 | 5c. Mise en ligne | Serveur avec Docker, nom de domaine, service d'e-mails, déploiement | Plus tard |
 | 6a. Veille : collecte et tri | Avis en ligne (Banque mondiale, Quotidien du Burkina), tri par compte, page Veille | Fait |
-| 6b. Veille : récapitulatif | E-mail du matin, « Créer le projet » depuis un avis | À faire |
+| 6b. Veille : récapitulatif | E-mail du matin, « Créer le projet » depuis un avis | Fait |
 | 6c. Dossier de réponse | Pièces permanentes, assemblage, « prêt à déposer » (dépôt par l'utilisateur) | À faire |
 
 ## Installation
@@ -287,6 +287,10 @@ Vérifié en local : composition complète avec Caddy (domaine `localhost`), HTT
 ## Veille des appels d'offres
 
 Dans la barre latérale, « Veille des appels d'offres » : active la veille, choisis tes pays (Maroc et 23 pays ou régions d'Afrique francophone), ajoute des mots-clés si besoin. Le tri se fait sur ta présentation dans « Mon entreprise ». Chaque matin (`PLICO_VEILLE_HOUR`, 6 h par défaut), le worker collecte les nouveaux avis puis les note pour chaque compte ; « Lancer la veille maintenant » le fait tout de suite. En ligne de commande : `python -m plico veille --user ton@email`.
+
+**E-mail du matin** : après la veille quotidienne, les meilleurs nouveaux avis (note de 50 ou plus, 10 au plus) avec leur note, leur date limite, la raison principale et le premier point bloquant. Un avis n'est envoyé qu'une fois ; pas d'e-mail un matin sans bon avis, ni pour une veille lancée à la main. Désactivable dans les réglages de la veille.
+
+**« Créer le projet »** sur un avis : le projet reprend le titre, la référence, l'acheteur et la date limite ; l'avis officiel devient son premier document (les pages du Quotidien qui le concernent, ou le texte complet de l'avis de la Banque mondiale mis en PDF), indexé en arrière-plan, puis la fiche de synthèse se lance. Deux tâches sont ajoutées au suivi : la date limite de dépôt et « Obtenir le dossier d'appel d'offres complet (DAO) » : l'avis seul ne suffit pas pour répondre. Un second clic ouvre le projet au lieu d'en créer un autre. C'est un clic de l'utilisateur : pas de proposition à valider.
 
 **Sources** (`plico/veille.py`), choisies parce qu'elles l'autorisent :
 

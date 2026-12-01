@@ -167,7 +167,7 @@ def test_migration_moves_old_documents_into_a_project():
         )
         connection.commit()
 
-        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         projects = list_projects(connection)
         assert [p["name"] for p in projects] == ["Documents importés"]
         assert projects[0]["document_count"] == 1
