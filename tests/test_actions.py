@@ -196,3 +196,129 @@ def test_pool_numbers_used_by_proposals_match_the_rendered_sources():
     items, _ = actions.draft_items([{"intitule": "Dépôt", "type": "echeance", "date": "2026-12-15", "sources": [1]}],
                                    pool.sources)
     assert items[0]["sources"][0]["content"].startswith("Les plis") and items[0]["status"] == "ok"
+
+
+# --- 4b : documents rédigés et go / no-go ------------------------------------------
+
+LETTER = ("Objet : demande d'éclaircissements – appel d'offres n° 12/2026\n\n"
+          "1. L'article 9 fixe le dépôt au 15 décembre 2026 à 10 heures [1] : confirmez-vous cette heure ?\n"
+          "- Caution : 30 000 dirhams [2] ?\n"
+          "Veuillez agréer, Madame, Monsieur, nos salutations distinguées.\n[à compléter : nom du signataire]")
+
+
+def test_draft_document_is_checked_like_an_answer():
+    item, errors = actions.draft_document("demande_eclaircissements", "  Demande   d'éclaircissements ", LETTER,
+                                          [DEADLINE, CAUTION])
+    assert errors == [] and item["title"] == "Demande d'éclaircissements"
+    assert [s["number"] for s in item["sources"]] == [1, 2]
+    statuses = {c["text"]: c["status"] for c in item["checks"]}
+    assert statuses["15 décembre 2026"] == "ok" and statuses["30 000"] == "missing"  # 25 000 dans la source
+    assert item["placeholders"] == 1 and "1" not in statuses  # « 1. » numérote une question
+    assert actions.draft_document("lettre_inconnue", "x", "y", [])[0] is None
+    assert actions.draft_document("courrier", "x", "   ", [])[1] == ["Le contenu du document est vide."]
+
+
+def test_draft_assessment_validates_each_criterion():
+    item, errors = actions.draft_assessment([
+        {"critere": "Délai", "exigence": "Dépôt avant le 15 décembre 2026 à 10 heures", "evaluation": "vigilance",
+         "commentaire": "14 jours", "sources": [1]},
+        {"critere": "Références", "evaluation": "a_verifier", "commentaire": "Avons-nous 3 références ?"},
+        {"critere": "Caution", "evaluation": "excellent"},
+        {"evaluation": "favorable"},
+    ], "a_approfondir", "Délai court.", [DEADLINE])
+    assert [(c["criterion"], c["status"]) for c in item["criteria"]] == [("Délai", "ok"), ("Références", "uncited")]
+    assert item["recommendation"] == "a_approfondir" and len(errors) == 2
+    assert actions.draft_assessment([{"critere": "x", "evaluation": "favorable"}], "peut-etre", "", [])[0] is None
+
+
+def test_word_export_removes_citations_and_highlights_what_is_missing():
+    import io
+
+    from docx import Document
+
+    from plico.export import draft_to_docx, filename_for
+
+    assert actions.clean_text("Dépôt le 15/12 [1]. Caution [2][3], lot 1 [4] : oui ?") == "Dépôt le 15/12. Caution, lot 1 : oui ?"
+    document = Document(io.BytesIO(draft_to_docx("Demande d'éclaircissements", LETTER)))
+    texts = [p.text for p in document.paragraphs]
+    assert texts[0] == "Demande d'éclaircissements" and not any("[1]" in t for t in texts)
+    assert any(p.style.name == "List Bullet" and p.text.startswith("Caution") for p in document.paragraphs)
+    question = next(p for p in document.paragraphs if p.text.startswith("1. L'article 9"))
+    assert not question.style.name.startswith("Heading")  # une question n'est pas un titre
+    highlighted = [r.text for p in document.paragraphs for r in p.runs if r.font.highlight_color]
+    assert highlighted == ["[à compléter : nom du signataire]"]
+    assert filename_for("Demande d'éclaircissements – AO 12/2026") == "demande-declaircissements-ao-12-2026.docx"
+
+
+def test_agent_drafts_a_document_without_saving_it(monkeypatch):
+    def fake_create(connection, project_id, title, items, kind="taches"):
+        return {"id": 9, "kind": kind, "title": title, "items": items}
+
+    monkeypatch.setattr(actions, "create_proposal", fake_create)
+    model = ScriptedModel([
+        AssistantTurn("", [_call("rechercher", "c1", requete="plis")], "scenario"),
+        AssistantTurn("", [_call("proposer_document", "c2", type="demande_eclaircissements",
+                                 titre="Demande", contenu=LETTER)], "scenario"),
+        AssistantTurn("J'ai proposé une demande d'éclaircissements : relis-la avant de l'enregistrer.", [], "scenario"),
+    ])
+    answer = list(run_agent("Rédige une demande d'éclaircissements", [], model, OfflineToolbox(), "consignes"))[-1]
+    result = model.received[2][1][-1].results[0].content
+    assert "EN ATTENTE de relecture" in result and "1 champ(s) [à compléter]" in result
+    assert answer["proposals"][0]["kind"] == "document"
+    assert answer["steps"][1]["summary"] == "brouillon proposé, en attente de relecture (1 champ(s) à compléter)"
+
+
+def test_profile_is_given_to_the_agent():
+    from plico.agent import system_instruction
+
+    project = {"name": "P", "role": "soumissionnaire"}
+    empty = system_instruction(project, [], profile={})
+    assert empty.endswith("Mon entreprise : profil non renseigné.")
+    filled = system_instruction(project, [], profile={"name": "Atlas Info", "signatory": "K. Bennani, gérant",
+                                                      "description": "3 marchés de maintenance depuis 2023"})
+    assert "Nom : Atlas Info" in filled and "Signataire : K. Bennani, gérant" in filled
+
+
+@needs_db
+def test_web_document_and_go_no_go_are_applied_only_as_the_user_decided(tmp_path):
+    import os
+
+    from plico.agent import ProjectToolbox
+    from plico.db import connect
+
+    client, _ = web_client(tmp_path)
+    bidder = client.post("/api/projects", json={"name": "Soumission"}).json()["id"]
+    buyer = client.post("/api/projects", json={"name": "Achat", "role": "acheteur"}).json()["id"]
+    profile = client.put("/api/profile", json={"name": " Atlas Info ", "signatory": "", "description": "Maintenance"})
+    assert profile.json()["name"] == "Atlas Info" and profile.json()["signatory"] is None
+
+    with connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        letter, _ = actions.draft_document("demande_eclaircissements", "Demande", LETTER, [DEADLINE, CAUTION])
+        doc = actions.create_proposal(connection, bidder, "Demande", [letter], "document")
+        grid, _ = actions.draft_assessment([{"critere": "Délai", "evaluation": "vigilance"}], "go", "", [])
+        go = actions.create_proposal(connection, bidder, "Go ?", [grid], "go_no_go")
+        # Le go / no-go n'est pas proposé à l'agent d'un acheteur, et son outil reste fermé.
+        buyer_tools = ProjectToolbox(connection, buyer, None)
+        assert "proposer_go_no_go" not in [t.name for t in buyer_tools.tools]
+        assert buyer_tools.run(_call("proposer_go_no_go", criteres=[], recommandation="go"),
+                               SourcePool()).summary == "outil inconnu"
+        assert ProjectToolbox(connection, bidder, None).profile["name"] == "Atlas Info"
+
+    edited = LETTER.replace("[à compléter : nom du signataire]", "K. Bennani")
+    saved = client.post(f"/api/proposals/{doc['id']}/accept", json={"title": "Demande AO 12", "content": edited}).json()
+    assert saved["proposal"]["outcome"]["edited"] is True
+    drafts = client.get(f"/api/projects/{bidder}/drafts").json()
+    assert [(d["title"], d["content"]) for d in drafts] == [("Demande AO 12", edited)]
+    word = client.get(f"/api/drafts/{drafts[0]['id']}/docx")
+    assert word.status_code == 200 and word.content[:2] == b"PK"  # un .docx est une archive zip
+    assert 'filename="demande-ao-12.docx"' in word.headers["content-disposition"]
+    patched = client.patch(f"/api/drafts/{drafts[0]['id']}", json={"content": "Nouveau texte"}).json()
+    assert patched["content"] == "Nouveau texte"
+
+    assert client.post(f"/api/proposals/{go['id']}/accept", json={}).status_code == 422  # pas de décision
+    decided = client.post(f"/api/proposals/{go['id']}/accept", json={"decision": "no_go", "note": "Trop court"}).json()
+    assert decided["proposal"]["outcome"] == {"decision": "no_go", "note": "Trop court", "followed_recommendation": False}
+    assert client.get(f"/api/projects/{bidder}").json()["status"] == "abandonne"  # le no-go s'applique
+    assert client.get(f"/api/projects/{bidder}/decision").json()["outcome"]["decision"] == "no_go"
+    assert client.delete(f"/api/drafts/{drafts[0]['id']}").status_code == 200
+    assert client.get(f"/api/drafts/{drafts[0]['id']}/docx").status_code == 404

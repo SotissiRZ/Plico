@@ -13,7 +13,7 @@ from typing import Literal
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from plico import actions
@@ -24,6 +24,7 @@ from plico.conversation import answer_in_conversation, history_from_messages
 from plico.config import Settings, load_settings
 from plico.embeddings import Embedder
 from plico.errors import AppError, explain
+from plico.export import draft_to_docx, filename_for
 from plico.fiche import LABELS, build_fiche
 from plico.ingest import ingest_pdf
 from plico.retrieve import hybrid_search
@@ -44,6 +45,8 @@ FIELD_LABELS = {
     "market_type": "Type de marché",
     "query": "Question", "k": "Nombre de passages", "document_id": "Document", "file": "Fichier",
     "kind": "Type", "label": "Intitulé", "due_at": "Échéance", "done": "Fait", "items": "Éléments",
+    "title": "Titre", "content": "Texte", "decision": "Décision", "signatory": "Signataire",
+    "description": "Présentation",
 }
 
 
@@ -107,7 +110,22 @@ class TaskUpdate(BaseModel):
 
 
 class AcceptRequest(BaseModel):
-    items: list[int] | None = None  # positions des éléments retenus ; absent : tous
+    items: list[int] | None = None  # tâches : positions des éléments retenus ; absent : tous
+    title: str | None = Field(default=None, max_length=actions.MAX_TITLE_CHARS)  # document relu
+    content: str | None = Field(default=None, max_length=actions.MAX_DOCUMENT_CHARS)
+    decision: Literal["go", "no_go"] | None = None  # go / no-go : le choix de l'utilisateur
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class DraftUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=actions.MAX_TITLE_CHARS)
+    content: str | None = Field(default=None, min_length=1, max_length=actions.MAX_DOCUMENT_CHARS)
+
+
+class Profile(BaseModel):
+    name: str | None = Field(default=None, max_length=300)
+    signatory: str | None = Field(default=None, max_length=300)
+    description: str | None = Field(default=None, max_length=actions.MAX_PROFILE_CHARS)
 
 
 class SearchRequest(BaseModel):
@@ -211,7 +229,9 @@ def create_app(
     @app.get("/api/meta")
     def meta() -> dict:
         return {"roles": store.ROLES, "statuses": store.STATUSES, "market_types": store.MARKET_TYPES,
-                "task_kinds": actions.KINDS, "max_upload_mb": MAX_UPLOAD_MB}
+                "task_kinds": actions.KINDS, "document_types": actions.DOCUMENT_TYPES,
+                "evaluations": actions.EVALUATIONS, "recommendations": actions.RECOMMENDATIONS,
+                "max_upload_mb": MAX_UPLOAD_MB}
 
     # --- Projets -----------------------------------------------------------------
 
@@ -375,7 +395,7 @@ def create_app(
                 with store.connect(settings.database_url) as stream_connection:
                     toolbox = ProjectToolbox(stream_connection, project["id"], embedder,
                                              request.document_id, min(request.k, 12))
-                    system = system_instruction(project, toolbox.documents)
+                    system = system_instruction(project, toolbox.documents, profile=toolbox.profile)
                     for event in run_agent(request.query, history, generator, toolbox, system):
                         if event["type"] == "answer":
                             payload = {key: value for key, value in event.items() if key != "type"}
@@ -418,7 +438,8 @@ def create_app(
 
     @app.post("/api/proposals/{proposal_id}/accept")
     def accept(body: AcceptRequest, proposal=Depends(proposal_or_404), connection=Depends(db)) -> dict:
-        return actions.decide_proposal(connection, proposal["id"], True, body.items)
+        return actions.decide_proposal(connection, proposal["id"], True, body.items, body.title,
+                                       body.content, body.decision, body.note)
 
     @app.post("/api/proposals/{proposal_id}/reject")
     def reject(proposal=Depends(proposal_or_404), connection=Depends(db)) -> dict:
@@ -447,6 +468,45 @@ def create_app(
     def remove_task(task=Depends(task_or_404), connection=Depends(db)) -> dict:
         actions.delete_task(connection, task["id"])
         return {"deleted": task["id"]}
+
+    def draft_or_404(draft_id: int, connection=Depends(db)) -> dict:
+        draft = actions.get_draft(connection, draft_id)
+        if draft is None:
+            raise HTTPException(404, "Document introuvable")
+        return draft
+
+    @app.get("/api/projects/{project_id}/drafts")
+    def drafts(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
+        return actions.list_drafts(connection, project["id"])
+
+    @app.get("/api/projects/{project_id}/decision")
+    def decision(project=Depends(project_or_404), connection=Depends(db)) -> dict | None:
+        return actions.latest_decision(connection, project["id"])
+
+    @app.patch("/api/drafts/{draft_id}")
+    def edit_draft(body: DraftUpdate, draft=Depends(draft_or_404), connection=Depends(db)) -> dict:
+        return actions.update_draft(connection, draft["id"], body.title, body.content)
+
+    @app.delete("/api/drafts/{draft_id}")
+    def remove_draft(draft=Depends(draft_or_404), connection=Depends(db)) -> dict:
+        actions.delete_draft(connection, draft["id"])
+        return {"deleted": draft["id"]}
+
+    @app.get("/api/drafts/{draft_id}/docx")
+    def draft_docx(draft=Depends(draft_or_404)) -> Response:
+        """Le document au format Word, sans les citations [n], champs à compléter surlignés."""
+        return Response(
+            draft_to_docx(draft["title"], draft["content"]),
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f'attachment; filename="{filename_for(draft["title"])}"'})
+
+    @app.get("/api/profile")
+    def profile(connection=Depends(db)) -> dict:
+        return actions.get_profile(connection)
+
+    @app.put("/api/profile")
+    def save_profile(body: Profile, connection=Depends(db)) -> dict:
+        return actions.save_profile(connection, **{k: (v or "").strip() for k, v in body.model_dump().items()})
 
     @app.get("/api/upcoming")
     def upcoming(days: int = 30, connection=Depends(db)) -> list[dict]:

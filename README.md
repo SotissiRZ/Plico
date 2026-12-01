@@ -17,6 +17,9 @@
 - Fiche de synthèse automatique : date limite, montants, lots ou prestations, pièces à fournir, critères, conditions de paiement, garanties, contact, points d'attention ; chaque champ cité et vérifié, et la date limite, la référence et le maître d'ouvrage complètent le projet
 - **Agent** : le modèle mène lui-même sa recherche avec des outils (rechercher, lire une page, consulter la fiche, calculer, compter des jours), plusieurs fois si besoin, et chaque étape s'affiche en direct ; la réponse reste citée et vérifiée, et les calculs sont des sources citables
 - **Actions avec validation humaine** : l'agent propose la checklist des pièces à fournir et l'échéancier (dépôt, visite, questions…), chaque élément sourcé et ses dates vérifiées ; rien n'est ajouté avant ton clic. Onglet Suivi (cocher, ajouter, supprimer) et rappels des échéances sur l'accueil
+- **Rédaction de documents** : demande d'éclaircissements, courrier d'accompagnement, trame de mémoire technique, réponse aux candidats ; brouillon cité et vérifié, relu et corrigé avant d'être enregistré, export Word
+- **Aide au go / no-go** : grille critère par critère (exigence citée, appréciation, commentaire) comparée au profil de l'entreprise ; l'agent recommande, l'utilisateur décide (un no-go passe le projet en « Abandonné »)
+- **Mon entreprise** : nom, signataire et présentation, que l'agent utilise sans jamais rien inventer d'autre
 - Conversations : les questions s'enchaînent comme avec un chatbot (« et pour le lot 2 ? »), chaque conversation est enregistrée dans son projet
 - Gestion des erreurs : messages clairs en français (fichier invalide, IA indisponible, base arrêtée…), sans jamais exposer de détail interne
 
@@ -30,7 +33,7 @@ Le projet sert aussi à apprendre l'IA agentique : il est construit étape par �
 | 2. Fiche de synthèse | Extraction structurée (objet, lots, cautions, date limite, pièces, critères), chaque champ cité et vérifié | Fait |
 | 3. Agent | Boucle agentique avec appel d'outils, indépendante du fournisseur, étapes visibles | Fait |
 | 4a. Actions | Validation humaine des propositions de l'agent ; checklist, échéancier et rappels | Fait |
-| 4b. Actions | Rédaction de documents, aide au go / no-go | À faire |
+| 4b. Actions | Rédaction de documents (export Word), aide au go / no-go, profil de l'entreprise | Fait |
 | 5. Mise en ligne | Comptes, traitement en arrière-plan, stockage, hébergement, quotas, confidentialité | À faire |
 
 ## Installation
@@ -58,6 +61,8 @@ python -m plico serve
 Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier). La **fiche de synthèse** se génère alors toute seule (onglet Fiche, ouvert par défaut) et se met à jour à chaque ajout de documents ; un clic sur une pastille montre le passage source. Les champs vides du projet (type de marché, date limite, référence, maître d'ouvrage ou client) sont remplis depuis la fiche ; s'ils sont déjà remplis avec une autre valeur, la fiche propose de les remplacer. Ensuite, pose tes questions dans l'onglet Questions. Trois modes : **Agent** (par défaut) mène plusieurs recherches si besoin, lit des pages entières, consulte la fiche et fait les calculs, en affichant chaque étape pendant qu'il travaille (puis repliées dans « Démarche de l'agent ») ; **Réponse rapide** fait une seule recherche puis répond ; **Passages seuls** affiche la recherche brute, sans IA. Tu peux enchaîner les questions : l'assistant garde le fil, affiche la question telle qu'il l'a comprise, et les conversations précédentes restent accessibles dans la liste en haut. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. L'en-tête du projet reste fixe ; seule la conversation défile. Les sources de chaque réponse sont repliées (« Sources : … ») et le ✓ indique que tous les chiffres et dates ont été retrouvés dans la source citée. La suppression d'un projet se fait depuis « Modifier ».
 
 L'onglet **Suivi** regroupe l'échéancier, les pièces à fournir et les autres tâches du projet. Le bouton « Préparer avec l'agent » lui demande de lire le dossier et de *proposer* la checklist et l'échéancier ; la proposition s'affiche avec, pour chaque élément, sa page source et la vérification de sa date (✓ vérifiée, ⚠ à vérifier, ? sans source). Décoche ce que tu ne veux pas, puis « Ajouter au suivi » ou « Refuser ». Tu peux aussi le demander dans une question (« ajoute les pièces administratives au suivi »), et ajouter, cocher ou supprimer des éléments à la main. Les échéances des 30 prochains jours (et celles en retard) s'affichent sur l'accueil, et la plus proche dans la liste des projets.
+
+Depuis l'onglet Suivi, « Demander à l'agent » propose aussi de **rédiger un document** (demande d'éclaircissements, courrier d'accompagnement, trame de mémoire technique ; réponse aux candidats côté acheteur) et, côté soumissionnaire, une **aide au go / no-go**. Le brouillon s'affiche dans un éditeur : corrige-le, puis « Enregistrer le document » ; il rejoint la liste « Documents rédigés », où il reste modifiable et se télécharge en Word (sans les citations [n], les « [à compléter : …] » surlignés). La grille go / no-go montre chaque critère avec l'exigence citée et son appréciation, et l'avis de l'agent ; c'est toi qui cliques « Go » ou « No-go ». Renseigne d'abord **Mon entreprise** (barre latérale) : nom, signataire, chiffre d'affaires, références… L'agent ne sait de ton entreprise que ce qui y est écrit.
 
 Sur téléphone, les projets s'ouvrent avec le bouton ☰, et les options de question avec ⚙. Pour essayer depuis un téléphone sur le même Wi-Fi : `python -m plico serve --host 0.0.0.0`, puis ouvre `http://<adresse-IP-du-PC>:8000`. Il n'y a pas encore de comptes : n'utilise cette option que sur un réseau de confiance.
 
@@ -153,11 +158,13 @@ sa dernière réponse, sans appel d'outil, est la réponse finale
 | `compter_jours` | Jours calendaires et ouvrés entre deux dates (« combien de jours avant la date limite ? ») |
 | `consulter_suivi` | Pièces, échéances et tâches déjà suivies, propositions en attente |
 | `proposer_taches` | Propose des éléments à ajouter au suivi : rien n'est ajouté avant validation |
+| `proposer_document` | Propose un brouillon de document : rien n'est enregistré avant relecture |
+| `proposer_go_no_go` | Propose une grille d'aide à la décision (soumissionnaire seulement) : l'utilisateur décide |
 
 Ce qui reste entre les mains du code, jamais du modèle :
 - **Le périmètre** : les outils ne voient que le projet ouvert ; le modèle ne choisit pas le projet, et le filtre de document de l'interface s'impose à lui.
 - **Aucune modification directe** : le seul outil qui écrit (`proposer_taches`) crée une proposition, que l'utilisateur valide ou refuse (voir ci-dessous).
-- **Des limites** : 6 tours et 5 outils par tour au plus ; avant le dernier tour, le modèle est prié de conclure.
+- **Des limites** : 8 tours et 5 outils par tour au plus ; avant le dernier tour, le modèle est prié de conclure, et si ce dernier tour a encore servi à un outil (une proposition, par exemple), un tour de clôture sans outil lui permet d'en rendre compte.
 - **Les citations** : chaque passage lu reçoit un numéro unique pour toute la réponse (un passage relu garde le sien). Les [n] et la vérification des chiffres fonctionnent donc comme pour une réponse simple. Un résultat de `calculer` ou `compter_jours` devient lui aussi une source (« Calcul de Plico ») : un total qui n'est écrit dans aucun document est quand même sourcé et vérifié.
 - **Les erreurs d'outil** (outil inconnu, arguments invalides, document ou page introuvable) sont renvoyées au modèle, qui peut se corriger au tour suivant, au lieu d'interrompre la réponse.
 - **Le texte des documents reste une donnée** : les consignes demandent d'ignorer toute instruction qu'il contiendrait.
@@ -179,6 +186,12 @@ Une IA peut se tromper : une pièce oubliée, une date mal lue, un doublon. Pour
 La séparation est dans le code, pas seulement dans les consignes : l'agent n'a **aucun outil** capable d'écrire dans le suivi. Les consignes lui demandent en plus de ne proposer que si on le lui demande, de consulter d'abord le suivi (`consulter_suivi`) pour éviter les doublons, de tout regrouper en une proposition (une seule par question) et de dire qu'elle attend la validation, jamais que c'est fait.
 
 La proposition est enregistrée dès que l'agent la fait, puis rattachée à la conversation : elle reste visible sous la réponse et dans l'onglet Suivi, avec son statut à jour (en attente, validée, refusée).
+
+**Documents** : le brouillon est vérifié comme une réponse (chaque chiffre et date recherché dans le passage cité ; la numérotation des questions est ignorée, et une phrase sans citation n'est pas une erreur dans un courrier). L'agent cite [n] ce qu'il tire du dossier et écrit « [à compléter : …] » pour ce que ni le dossier ni le profil ne disent, au lieu d'inventer un nom, une référence ou une adresse. C'est la version relue par l'utilisateur qui est enregistrée (`drafts`) ; l'export Word (`plico/export.py`, python-docx) retire les citations et surligne les champs à compléter.
+
+**Go / no-go** : chaque critère cite l'exigence du dossier (vérifiée dans la source) ; l'appréciation compare au profil « Mon entreprise » et, faute d'information, reste « à vérifier » avec la question à se poser. La recommandation de l'agent est un avis : la décision est un clic de l'utilisateur, enregistrée avec sa note et le fait qu'elle suive ou non l'avis. Un no-go passe le projet en « Abandonné ». L'outil n'est proposé qu'aux projets d'un soumissionnaire (et refusé aux autres, même si le modèle l'appelait).
+
+**Mon entreprise** : un seul profil tant qu'il n'y a pas de comptes (étape 5), donné à l'agent dans ses consignes, avec la règle de n'utiliser que ce qui y est écrit.
 
 **Rappels** : pour l'instant, à l'écran : la page d'accueil liste les échéances non faites des 30 prochains jours et celles en retard, la liste des projets montre l'échéance la plus proche et un badge « À valider ». Les rappels par e-mail ou notification demandent un traitement en arrière-plan : ils viendront avec la mise en ligne (étape 5). Les dates sans fuseau sont lues à l'heure du serveur.
 

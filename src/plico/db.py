@@ -188,6 +188,33 @@ CREATE INDEX tasks_upcoming_idx ON tasks (due_at) WHERE NOT done AND due_at IS N
 """
 
 
+MIGRATION_8_DOCUMENTS_AND_DECISIONS = """
+-- Ce que l'utilisateur a décidé en validant : document enregistré, décision go / no-go.
+ALTER TABLE proposals ADD COLUMN outcome JSONB;
+-- Documents rédigés par l'agent, relus (et modifiés si besoin) puis enregistrés par l'utilisateur.
+CREATE TABLE drafts (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    proposal_id BIGINT REFERENCES proposals(id) ON DELETE SET NULL,
+    doc_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    sources JSONB NOT NULL DEFAULT '[]',  -- passages cités [n] dans le brouillon
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX drafts_project_idx ON drafts (project_id, id DESC);
+-- Mon entreprise : ce que l'agent sait de l'utilisateur (un seul profil tant qu'il n'y a pas de comptes).
+CREATE TABLE company_profile (
+    id INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    name TEXT,
+    signatory TEXT,
+    description TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -198,6 +225,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (5, MIGRATION_5_MARKET_TYPE),
         (6, MIGRATION_6_INDEX_AND_READING),
         (7, MIGRATION_7_ACTIONS),
+        (8, MIGRATION_8_DOCUMENTS_AND_DECISIONS),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("

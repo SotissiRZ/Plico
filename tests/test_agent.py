@@ -12,7 +12,7 @@ from test_pipeline import (  # noqa: F401 (sample_pdf est une fixture)
 )
 
 from plico.agent import (
-    LAST_TURN_NOTICE, OUT_OF_TURNS, TOOLS, Outcome, ProjectToolbox, SourcePool, calculate, french_number,
+    CLOSING_NOTICE, LAST_TURN_NOTICE, OUT_OF_TURNS, TOOLS, Outcome, ProjectToolbox, SourcePool, calculate, french_number,
     history_messages, run_agent, system_instruction,
 )
 from plico.providers.base import (
@@ -155,7 +155,7 @@ def test_agent_reports_tool_errors_to_the_model_and_stops_after_max_turns():
     model = ScriptedModel([
         AssistantTurn("", [ToolCall("a", "supprimer_tout", {}), ToolCall("b", "lire_page", {}, invalid="{oups"),
                            _call("lire_page", "c", document="absent.pdf", page=1)], "scenario"),
-        always_searching, always_searching,
+        always_searching, always_searching, always_searching,
     ])
     events = list(run_agent("Question", [], model, OfflineToolbox(), "consignes", max_turns=3))
 
@@ -163,9 +163,19 @@ def test_agent_reports_tool_errors_to_the_model_and_stops_after_max_turns():
     assert [r.is_error for r in errors] == [True, True, True]
     assert "Outil inconnu" in errors[0].content and "illisibles" in errors[1].content
     assert "Documents du projet : rc.pdf" in errors[2].content
-    # Avant le dernier tour, le modèle est prié de conclure ; s'il cherche encore, on s'arrête.
+    # Avant le dernier tour, le modèle est prié de conclure ; puis un tour de clôture sans
+    # nouvel outil. S'il cherche encore, on s'arrête.
     assert model.received[2][1][-1] == UserText(LAST_TURN_NOTICE)
+    assert model.received[3][1][-1] == UserText(CLOSING_NOTICE)
     assert events[-1]["answer"] == OUT_OF_TURNS
+
+
+def test_closing_turn_reports_what_was_done_on_the_last_turn():
+    searching = AssistantTurn("", [_call("rechercher", "x", requete="caution")], "scenario")
+    model = ScriptedModel([searching, searching,
+                           AssistantTurn("La caution est de 25 000 dirhams par lot [1].", [], "scenario")])
+    answer = list(run_agent("Caution ?", [], model, OfflineToolbox(), "consignes", max_turns=2))[-1]
+    assert answer["answer"].startswith("La caution") and answer["cited"] == [1]
 
 
 def test_agent_with_a_direct_answer_has_no_steps():

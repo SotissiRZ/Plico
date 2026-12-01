@@ -47,7 +47,7 @@ def agent_answer(connection, embedder, generator, project_id: int, question: str
                  history: list[tuple[str, str]], document_id: int | None = None):
     """L'agent répond ; chaque étape s'affiche dès qu'elle commence, puis son résultat."""
     toolbox = ProjectToolbox(connection, project_id, embedder, document_id)
-    system = system_instruction(get_project(connection, project_id), toolbox.documents)
+    system = system_instruction(get_project(connection, project_id), toolbox.documents, profile=toolbox.profile)
     for event in run_agent(question, history, generator, toolbox, system):
         if event["type"] == "note":
             print(f"  … {event['text']}")

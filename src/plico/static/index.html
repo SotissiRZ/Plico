@@ -222,6 +222,25 @@
                  border-bottom: 1px solid var(--line); font-size: 14px; }
   .upcoming li a { color: var(--accent); text-decoration: none; font-size: 13px; margin-left: auto; }
   .toast.notice { background: #eef8f2; border-color: #bfe0cc; color: var(--ok); }
+  /* Documents rédigés et go / no-go */
+  .doc-type { margin: 8px 0 6px; font-size: 12.5px; }
+  .doc-title { font-weight: 600; margin-bottom: 8px; }
+  .doc-content { width: 100%; font: 14px/1.5 inherit; font-family: inherit; resize: vertical; }
+  .doc-info { font-size: 12.5px; color: var(--muted); margin: 6px 0; }
+  .table-scroll { overflow-x: auto; margin: 10px 0; }
+  .gonogo { width: 100%; border-collapse: collapse; font-size: 13.5px; background: var(--panel); }
+  .gonogo th, .gonogo td { border-bottom: 1px solid var(--line); padding: 7px 8px; text-align: left; vertical-align: top; }
+  .gonogo th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .badge.eval-favorable { background: #e6f4ec; color: var(--ok); } .badge.eval-vigilance { background: #fff3dc; color: var(--warn); }
+  .badge.eval-bloquant { background: #fde4e4; color: var(--danger); } .badge.eval-a_verifier { background: #f1f2f5; color: var(--muted); }
+  .reco { margin-top: 10px; padding: 9px 12px; border-radius: 8px; background: #f1f2f5; font-size: 14px; }
+  .reco-go { background: #e6f4ec; } .reco-no_go { background: #fde4e4; } .reco-a_approfondir { background: #fff3dc; }
+  .decision-note { flex: 1 1 220px; width: auto; }
+  .draft-list li { align-items: center; }
+  .draft-list a { font-size: 13px; color: var(--accent); text-decoration: none; }
+  .draft-editor { width: 100%; display: flex; flex-direction: column; gap: 8px; padding: 6px 0 10px; }
+  .suivi-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+  .suivi-actions select { width: auto; }
   /* Pied de réponse : une seule ligne (sources à gauche, vérification à droite). */
   details.sources { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
   details.sources > summary { list-style: none; display: flex; align-items: center; gap: 10px; margin: 0;
@@ -343,6 +362,7 @@
   <aside class="sidebar">
     <div class="brand">Plico<small>Vos appels d'offres, sourcés et suivis</small></div>
     <button class="primary" id="new-project">+ Nouveau projet</button>
+    <button id="open-profile" type="button" title="Ce que l'agent sait de ton entreprise">Mon entreprise</button>
     <input id="filter" type="search" placeholder="Filtrer les projets…" aria-label="Filtrer les projets">
     <ul class="project-list" id="projects"><li class="muted">Chargement…</li></ul>
   </aside>
@@ -378,6 +398,25 @@
       <button type="button" class="danger" id="dialog-delete">Supprimer<span class="wide-only"> le projet</span></button>
       <button type="button" id="dialog-cancel">Annuler</button>
       <button type="submit" class="primary" id="dialog-submit">Créer le projet</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="profile-dialog">
+  <form method="dialog" id="profile-form">
+    <h1>Mon entreprise</h1>
+    <p class="muted" style="margin:0;font-size:13px">L'agent s'en sert pour rédiger tes courriers et préparer le go / no-go.
+      Il n'utilise que ce qui est écrit ici : ce qui manque apparaît en « [à compléter : …] ».</p>
+    <div class="two">
+      <label class="field"><span>Nom de l'entreprise</span><input name="name" maxlength="300"></label>
+      <label class="field"><span>Signataire</span><input name="signatory" maxlength="300" placeholder="Nom, fonction"></label>
+    </div>
+    <label class="field"><span>Présentation</span>
+      <textarea name="description" maxlength="5000" rows="9" placeholder="Activités, adresse, effectif, chiffre d'affaires, certifications, références récentes (client, montant, année)…"></textarea>
+      <small>Plus c'est précis (références, chiffres), plus l'analyse go / no-go est utile.</small></label>
+    <div class="dialog-actions">
+      <button type="button" id="profile-cancel">Annuler</button>
+      <button type="submit" class="primary">Enregistrer</button>
     </div>
   </form>
 </dialog>
@@ -707,6 +746,25 @@ $("#role-choice").addEventListener("change", (e) => fillStatuses(e.target.value)
 $("#dialog-cancel").addEventListener("click", () => dialog.close());
 $("#dialog-delete").addEventListener("click", () => { dialog.close(); deleteProject(); });
 $("#new-project").addEventListener("click", () => openProjectDialog());
+
+// --- Mon entreprise : le profil que l'agent reçoit dans ses consignes ----------------
+$("#open-profile").addEventListener("click", async () => {
+  const profileForm = $("#profile-form");
+  try {
+    const profile = await api("/api/profile");
+    for (const key of ["name", "signatory", "description"]) profileForm.elements[key].value = profile[key] || "";
+  } catch (error) { return showError(error.message); }
+  $("#profile-dialog").showModal();
+});
+$("#profile-cancel").addEventListener("click", () => $("#profile-dialog").close());
+$("#profile-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/profile", {method: "PUT", json: Object.fromEntries(new FormData(e.target))});
+    $("#profile-dialog").close();
+    showNotice("Profil enregistré : l'agent s'en servira dès la prochaine question.");
+  } catch (error) { showError(error.message); }
+});
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -1256,7 +1314,9 @@ function renderAgentSteps(steps) {
   const parts = [plural(count("rechercher"), "recherche", "recherches"), plural(count("lire_page"), "page lue", "pages lues"),
                  plural(count("consulter_fiche"), "lecture de la fiche", "lectures de la fiche"),
                  plural(count("calculer") + count("compter_jours"), "calcul", "calculs"),
-                 plural(count("proposer_taches"), "proposition", "propositions")].filter(Boolean);
+                 plural(count("proposer_taches"), "proposition", "propositions"),
+                 plural(count("proposer_document"), "rédaction", "rédactions"),
+                 plural(count("proposer_go_no_go"), "analyse go / no-go", "analyses go / no-go")].filter(Boolean);
   return `<details class="agent-box"><summary>Démarche de l'agent : ${parts.join(" · ") || `${steps.length} étapes`}</summary>
     <ol class="agent-steps">${steps.map(stepItem).join("")}</ol></details>`;
 }
@@ -1283,9 +1343,24 @@ function itemMark(item) {
   return mark ? `<span class="mark ${mark[0]}" title="${esc(mark[2](item))}">${mark[1]}</span>` : "";
 }
 
+// Trois sortes de propositions, une même règle : rien n'est appliqué avant ton clic.
 function proposalCard(snapshot) {
   const p = state.proposals[snapshot.id] || snapshot;  // statut à jour s'il est connu
   const status = p.status || "en_attente", pending = status === "en_attente";
+  const kind = p.kind || "taches";
+  const body = kind === "document" ? documentProposal(p, pending, status)
+    : kind === "go_no_go" ? goNoGoProposal(p, pending, status) : tasksProposal(p, pending, status);
+  const subtitle = !pending ? "" : {document: " — rien n'est enregistré avant ta relecture",
+                                    go_no_go: " — c'est toi qui décides"}[kind] || " — rien n'est ajouté sans ton accord";
+  return `<div class="proposal ${status}" data-proposal="${p.id}" data-kind="${kind}">
+    <div class="proposal-head"><b>${pending ? "À valider : " : ""}${esc(p.title)}</b>
+      <span class="muted">Proposé par l'agent${subtitle}</span></div>
+    ${body.html}<div class="proposal-actions">${body.footer}</div></div>`;
+}
+
+const suiviLink = (p) => `<a href="#/p/${p.project_id ?? state.project?.id}/suivi">Voir le suivi</a>`;
+
+function tasksProposal(p, pending, status) {
   const kept = (i) => pending || status === "validee" && (p.accepted || []).includes(i);
   const items = p.items.map((it, i) => `<li><label>
       <input type="checkbox" data-item="${i}" ${kept(i) ? "checked" : ""} ${pending ? "" : "disabled"}>
@@ -1297,14 +1372,66 @@ function proposalCard(snapshot) {
     ? `<button class="primary" data-accept="${p.id}">Ajouter au suivi (<span class="n">${p.items.length}</span>)</button>
        <button data-reject="${p.id}">Refuser</button>
        <span class="muted">Décoche ce que tu ne veux pas garder.</span>`
+    : status === "validee" ? `<span class="ok">✓ Validée : ${(p.accepted || []).length} élément(s) retenu(s)</span> ${suiviLink(p)}`
+    : `<span class="muted">✕ Refusée : rien n'a été ajouté</span>`;
+  return {html: `<ul>${items}</ul>`, footer};
+}
+
+function documentProposal(p, pending, status) {
+  const it = p.items[0], checks = it.checks || [];
+  const problems = checks.filter((c) => c.status === "missing" || c.status === "other");  // une phrase sans [n] n'est pas une erreur dans un courrier
+  const verified = checks.filter((c) => c.status === "ok").length;
+  const info = [
+    verified && `✓ ${verified} chiffre(s) et date(s) vérifié(s) dans la source`,
+    problems.length && `⚠ à vérifier : ${problems.map((c) => c.text).join(", ")}`,
+    it.placeholders && `${it.placeholders} champ(s) [à compléter] à remplir`,
+  ].filter(Boolean).join(" · ");
+  const sources = it.sources.length ? `<details class="sources"><summary><span class="label">Passages cités : ${it.sources.length}</span></summary>
+      ${it.sources.map((s) => sourceCard(s, s.number, true)).join("")}</details>` : "";
+  const type = state.meta.document_types[it.doc_type] || "Document";
+  if (pending) return {
+    html: `<p class="doc-type muted">${esc(type)}</p>
+      <input class="doc-title" value="${esc(it.title)}" maxlength="200" aria-label="Titre">
+      <textarea class="doc-content" rows="16" aria-label="Texte du document">${esc(it.content)}</textarea>
+      ${info ? `<div class="doc-info">${esc(info)}</div>` : ""}${sources}`,
+    footer: `<button class="primary" data-accept="${p.id}">Enregistrer le document</button>
+      <button data-reject="${p.id}">Refuser</button>
+      <span class="muted">Corrige le texte si besoin : c'est ta version qui est enregistrée. Les [n] sont retirés à l'export.</span>`,
+  };
+  const outcome = p.outcome || {};
+  return {
+    html: `<p class="doc-type muted">${esc(type)} · ${esc(it.content.slice(0, 160))}…</p>`,
+    footer: status === "validee"
+      ? `<span class="ok">✓ Enregistré${outcome.edited ? " avec tes corrections" : ""}</span>
+         ${outcome.draft_id ? `<a href="/api/drafts/${outcome.draft_id}/docx">Télécharger en Word ↓</a>` : ""} ${suiviLink(p)}`
+      : `<span class="muted">✕ Refusé : rien n'a été enregistré</span>`,
+  };
+}
+
+function goNoGoProposal(p, pending, status) {
+  const it = p.items[0], E = state.meta.evaluations, R = state.meta.recommendations;
+  const rows = it.criteria.map((c) => `<tr>
+      <td><b>${esc(c.criterion)}</b></td>
+      <td>${esc(c.requirement || "—")} ${itemMark(c)} ${sourceLinks(c.sources)}</td>
+      <td><span class="badge eval-${c.evaluation}">${esc(E[c.evaluation])}</span></td>
+      <td class="muted">${esc(c.comment)}</td></tr>`).join("");
+  const count = (e) => it.criteria.filter((c) => c.evaluation === e).length;
+  const tally = Object.keys(E).filter(count).map((e) => `${count(e)} ${E[e].toLowerCase()}`).join(" · ");
+  const html = `<div class="reco reco-${it.recommendation}">Avis de l'agent : <b>${esc(R[it.recommendation])}</b>
+      <span class="muted">(${esc(tally)})</span>${it.summary ? `<br>${esc(it.summary)}` : ""}</div>
+    <div class="table-scroll"><table class="gonogo"><thead><tr><th>Critère</th><th>Exigence du dossier</th>
+      <th>Appréciation</th><th>Commentaire</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  const outcome = p.outcome || {};
+  const footer = pending
+    ? `<input class="decision-note" maxlength="1000" placeholder="Ta raison (facultative)">
+       <button class="primary" data-accept="${p.id}" data-decision="go">Go : je réponds</button>
+       <button class="danger" data-accept="${p.id}" data-decision="no_go">No-go : je ne réponds pas</button>
+       <button data-reject="${p.id}">Ignorer</button>`
     : status === "validee"
-      ? `<span class="ok">✓ Validée : ${(p.accepted || []).length} élément(s) retenu(s)</span>
-         <a href="#/p/${p.project_id ?? state.project?.id}/suivi">Voir le suivi</a>`
-      : `<span class="muted">✕ Refusée : rien n'a été ajouté</span>`;
-  return `<div class="proposal ${status}" data-proposal="${p.id}">
-    <div class="proposal-head"><b>${pending ? "À valider : " : ""}${esc(p.title)}</b>
-      <span class="muted">Proposé par l'agent${pending ? " — rien n'est ajouté sans ton accord" : ""}</span></div>
-    <ul>${items}</ul><div class="proposal-actions">${footer}</div></div>`;
+      ? `<span class="${outcome.decision === "go" ? "ok" : "err"}"><b>Ta décision : ${outcome.decision === "go" ? "Go, je réponds" : "No-go, je ne réponds pas"}</b></span>
+         <span class="muted">${outcome.followed_recommendation ? "conforme à l'avis de l'agent" : "différente de l'avis de l'agent"}${outcome.note ? ` — « ${esc(outcome.note)} »` : ""}</span>`
+      : `<span class="muted">Analyse ignorée : aucune décision prise</span>`;
+  return {html, footer};
 }
 
 // Un seul gestionnaire pour toutes les cartes (réponses de l'agent comme onglet Suivi).
@@ -1318,18 +1445,28 @@ document.addEventListener("change", (e) => {
 document.addEventListener("click", async (e) => {
   const button = e.target.closest?.("[data-accept], [data-reject]");
   if (!button) return;
-  const card = button.closest(".proposal"), id = Number(card.dataset.proposal);
-  const accept = Boolean(button.dataset.accept);
-  const items = [...card.querySelectorAll("input[data-item]:checked")].map((c) => Number(c.dataset.item));
+  const card = button.closest(".proposal"), id = Number(card.dataset.proposal), kind = card.dataset.kind;
+  const accept = Boolean(button.dataset.accept), decision = button.dataset.decision;
+  let body;  // ce que l'utilisateur a choisi ou corrigé
+  if (accept && kind === "document") {
+    body = {title: card.querySelector(".doc-title").value, content: card.querySelector(".doc-content").value};
+  } else if (accept && kind === "go_no_go") {
+    if (decision === "no_go" && !confirm("No-go : le projet passera au statut « Abandonné ». Confirmer ?")) return;
+    body = {decision, note: card.querySelector(".decision-note").value.trim() || null};
+  } else if (accept) {
+    body = {items: [...card.querySelectorAll("input[data-item]:checked")].map((c) => Number(c.dataset.item))};
+  }
   card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
   try {
-    const result = await api(`/api/proposals/${id}/${accept ? "accept" : "reject"}`,
-                             {method: "POST", json: accept ? {items} : undefined});
+    const result = await api(`/api/proposals/${id}/${accept ? "accept" : "reject"}`, {method: "POST", json: body});
     state.proposals[id] = result.proposal;
-    if (accept) showNotice(`${result.added} élément(s) ajouté(s) au suivi`
-      + (result.duplicates.length ? ` (${result.duplicates.length} déjà présent(s), ignoré(s))` : ""));
+    if (accept) showNotice(kind === "document" ? "Document enregistré : il est dans l'onglet Suivi."
+      : kind === "go_no_go" ? (decision === "go" ? "Décision enregistrée : Go." : "Décision enregistrée : No-go, projet abandonné.")
+      : `${result.added} élément(s) ajouté(s) au suivi`
+        + (result.duplicates.length ? ` (${result.duplicates.length} déjà présent(s), ignoré(s))` : ""));
     await refreshProjectCounts();
-    if (state.tab === "suivi") renderSuivi();
+    if (decision === "no_go") renderProject();  // le statut du projet a changé
+    else if (state.tab === "suivi") renderSuivi();
     else document.querySelectorAll(`.proposal[data-proposal="${id}"]`).forEach((c) => { c.outerHTML = proposalCard({id}); });
   } catch (error) {
     showError(error.message);
@@ -1359,16 +1496,40 @@ function dueBadge(iso, done) {
 }
 
 // --- Onglet Suivi : échéancier, pièces à fournir, tâches ---------------------------
-const PREPARE_REQUEST = "Prépare la checklist des pièces à fournir et l'échéancier du dossier (date limite de dépôt, "
-  + "visite des lieux, date limite des questions…), puis propose de les ajouter au suivi.";
+// Demandes toutes prêtes à l'agent, depuis l'onglet Suivi : il propose, tu valides.
+const AGENT_REQUESTS = {
+  checklist: "Prépare la checklist des pièces à fournir et l'échéancier du dossier (date limite de dépôt, "
+    + "visite des lieux, date limite des questions…), puis propose de les ajouter au suivi.",
+  go_no_go: "Analyse ce dossier pour m'aider à décider si je dois y répondre : propose une grille go / no-go "
+    + "(délai, capacités exigées, caution et garanties, pénalités, paiement, critères d'attribution, risques).",
+  demande_eclaircissements: "Rédige une demande d'éclaircissements à l'acheteur sur les points obscurs, "
+    + "incomplets ou contradictoires du dossier, une question numérotée par point avec l'article concerné.",
+  lettre_accompagnement: "Rédige le courrier d'accompagnement de notre offre pour ce dossier.",
+  memoire_technique: "Rédige la trame du mémoire technique attendu par ce dossier : plan numéroté, et pour chaque "
+    + "partie ce qu'il faut y mettre, avec les exigences du dossier citées.",
+  reponse_candidats: "Rédige un modèle de réponse aux questions des candidats, qui rappelle les dispositions "
+    + "du dossier (dates, pièces, critères) en citant les articles.",
+};
+const DOCS_BY_ROLE = {
+  soumissionnaire: ["demande_eclaircissements", "lettre_accompagnement", "memoire_technique"],
+  acheteur: ["reponse_candidats"],
+};
+
+function askAgent(question) {
+  state.mode = "agent";
+  state.conversationId = null; state.messages = [];
+  state.pendingQuestion = question;  // envoyée dès que l'onglet Questions est prêt
+  location.hash = `#/p/${state.project.id}/questions`;
+}
 
 async function renderSuivi() {
-  const projectId = state.project.id;
+  const projectId = state.project.id, role = state.project.role;
   if (!$("#tab .suivi")) $("#tab").innerHTML = `<div class="col"><p class="muted"><span class="spinner"></span>Chargement…</p></div>`;
-  let tasks, proposals;
+  let tasks, proposals, drafts, decision;
   try {
-    [tasks, proposals] = await Promise.all([api(`/api/projects/${projectId}/tasks`),
-                                            api(`/api/projects/${projectId}/proposals`)]);
+    [tasks, proposals, drafts, decision] = await Promise.all([
+      api(`/api/projects/${projectId}/tasks`), api(`/api/projects/${projectId}/proposals`),
+      api(`/api/projects/${projectId}/drafts`), api(`/api/projects/${projectId}/decision`)]);
   } catch (error) {
     $("#tab").innerHTML = `<div class="col"><div class="error-box">${esc(error.message)}</div></div>`;
     return;
@@ -1390,17 +1551,37 @@ async function renderSuivi() {
       <span class="muted">${list.filter((t) => t.done).length}/${list.length} · ${hint}</span></h3>
       <ul class="task-list">${list.map(row).join("")}</ul></section>`;
   };
+  const draftRow = (d) => `<li data-draft="${d.id}">
+      <span class="item-label"><b>${esc(d.title)}</b>
+        <span class="muted"> · ${esc(state.meta.document_types[d.doc_type] || "Document")} · ${esc(formatDate(d.updated_at))}</span></span>
+      <a href="/api/drafts/${d.id}/docx">Word ↓</a>
+      <button class="compact" data-edit-draft="${d.id}">Modifier</button>
+      <button class="remove" data-delete-draft="${d.id}" title="Supprimer" aria-label="Supprimer">✕</button></li>`;
+  const decided = decision?.outcome;
+  const docChoices = DOCS_BY_ROLE[role] || [];
   $("#tab").innerHTML = `<div class="col suivi">
     ${pending.map((p) => proposalCard(p)).join("")}
     <div class="panel" style="margin-top:${pending.length ? 16 : 0}px">
+      ${decided ? `<p style="margin-top:0" class="${decided.decision === "go" ? "ok" : "err"}"><b>Décision : `
+        + `${decided.decision === "go" ? "Go, je réponds" : "No-go, je ne réponds pas"}</b>
+        <span class="muted">le ${esc(formatDate(decision.decided_at))}${decided.note ? ` — « ${esc(decided.note)} »` : ""}</span></p>` : ""}
       ${tasks.length ? `<h2>Suivi du projet · ${done}/${tasks.length} fait</h2>
         <div class="progress"><span style="width:${Math.round(100 * done / tasks.length)}%"></span></div>
         ${section("echeance", "Échéancier", "par date")}
         ${section("piece", "Pièces à fournir", "coche ce qui est prêt")}
         ${section("tache", "Autres tâches", "à faire")}`
       : `<p style="margin-top:0">Le suivi est vide. L'agent peut lire le dossier et te <b>proposer</b> la checklist
-           des pièces et l'échéancier ; tu choisis ensuite ce que tu gardes.</p>
-         <button class="primary" id="prepare">Préparer avec l'agent</button>`}
+           des pièces et l'échéancier ; tu choisis ensuite ce que tu gardes.</p>`}
+      ${drafts.length ? `<section class="suivi-section"><h3>Documents rédigés <span class="muted">${drafts.length} · à relire avant envoi</span></h3>
+        <ul class="task-list draft-list">${drafts.map(draftRow).join("")}</ul></section>` : ""}
+      <div class="suivi-actions">
+        <span class="muted">Demander à l'agent :</span>
+        <button class="${tasks.length ? "" : "primary"}" data-ask="checklist">Checklist et échéancier</button>
+        ${docChoices.length ? `<select id="doc-choice" aria-label="Document à rédiger">${docChoices.map((k) =>
+          `<option value="${k}">${esc(state.meta.document_types[k])}</option>`).join("")}</select>
+          <button data-ask="document">Rédiger</button>` : ""}
+        ${role === "soumissionnaire" ? `<button data-ask="go_no_go">Aide au go / no-go</button>` : ""}
+      </div>
       <form class="add-task" id="add-task">
         <select name="kind">${Object.entries(KIND_SHORT).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select>
         <input name="label" placeholder="Ajouter à la main : pièce, échéance ou tâche…" maxlength="300" required>
@@ -1408,12 +1589,6 @@ async function renderSuivi() {
         <button type="submit">Ajouter</button>
       </form>
     </div></div>`;
-  $("#prepare")?.addEventListener("click", () => {
-    state.mode = "agent";
-    state.conversationId = null; state.messages = [];
-    state.pendingQuestion = PREPARE_REQUEST;  // envoyée dès que l'onglet Questions est prêt
-    location.hash = `#/p/${projectId}/questions`;
-  });
   $("#add-task").addEventListener("submit", async (e) => {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(e.target));
@@ -1431,10 +1606,37 @@ async function renderSuivi() {
     await refreshProjectCounts(); renderSuivi();
   };
   $("#tab").onclick = async (e) => {
-    const id = e.target.dataset?.remove;
-    if (!id || !confirm("Supprimer cet élément du suivi ?")) return;
-    try { await api(`/api/tasks/${id}`, {method: "DELETE"}); } catch (error) { showError(error.message); }
-    await refreshProjectCounts(); renderSuivi();
+    const t = e.target.closest?.("button") || e.target, data = t.dataset || {};
+    if (data.ask) return askAgent(AGENT_REQUESTS[data.ask === "document" ? $("#doc-choice").value : data.ask]);
+    if (data.remove) {
+      if (!confirm("Supprimer cet élément du suivi ?")) return;
+      try { await api(`/api/tasks/${data.remove}`, {method: "DELETE"}); } catch (error) { showError(error.message); }
+      await refreshProjectCounts(); return renderSuivi();
+    }
+    if (data.deleteDraft) {
+      if (!confirm("Supprimer ce document ?")) return;
+      try { await api(`/api/drafts/${data.deleteDraft}`, {method: "DELETE"}); } catch (error) { showError(error.message); }
+      return renderSuivi();
+    }
+    if (data.editDraft) {  // éditeur sous la ligne du document
+      const draft = drafts.find((d) => d.id === Number(data.editDraft)), li = t.closest("li");
+      if (li.nextElementSibling?.classList.contains("draft-editor")) return li.nextElementSibling.remove();
+      li.insertAdjacentHTML("afterend", `<li class="draft-editor">
+        <input class="doc-title" value="${esc(draft.title)}" maxlength="200" aria-label="Titre">
+        <textarea class="doc-content" rows="16" aria-label="Texte">${esc(draft.content)}</textarea>
+        <div><button class="primary" data-save-draft="${draft.id}">Enregistrer</button>
+          <span class="muted">Les citations [n] sont retirées à l'export Word.</span></div></li>`);
+      return;
+    }
+    if (data.saveDraft) {
+      const editor = t.closest(".draft-editor");
+      try {
+        await api(`/api/drafts/${data.saveDraft}`, {method: "PATCH", json: {
+          title: editor.querySelector(".doc-title").value, content: editor.querySelector(".doc-content").value}});
+        showNotice("Document enregistré.");
+      } catch (error) { return showError(error.message); }
+      renderSuivi();
+    }
   };
 }
 
@@ -1503,7 +1705,7 @@ function sourceCard(s, number, cited) {
       <span class="num">[${number}]</span>
       <span class="where">${esc(s.filename)}${s.page ? `, page ${s.page}` : ""}</span>
       ${s.section ? `<span class="section">${esc(s.section)}</span>` : ""}
-      <span class="score">${cited ? "citée · " : ""}score ${s.score.toFixed(4)}</span>
+      <span class="score">${cited ? "citée" : ""}${s.score != null ? `${cited ? " · " : ""}score ${s.score.toFixed(4)}` : ""}</span>
     </div>
     <p>${esc(s.content)}</p>
     ${link}
