@@ -1,0 +1,309 @@
+"""Comptes : inscription sur invitation, connexion, sessions, quotas, suppression du compte.
+
+Choix de sécurité, tous expliqués ici :
+- mot de passe : jamais stocké, seulement son haché scrypt avec un sel aléatoire (scrypt est lent
+  et gourmand en mémoire exprès : deviner un mot de passe à partir du haché coûte très cher) ;
+- session : un jeton aléatoire dans un cookie HttpOnly (illisible par le JavaScript de la page)
+  et SameSite=Lax (non envoyé par les formulaires d'autres sites : protège des requêtes forgées) ;
+  la base ne garde que le haché du jeton, une fuite de la base ne donne donc accès à aucun compte ;
+- invitation : code à usage unique, montré une seule fois, haché lui aussi ;
+- trop d'échecs de connexion pour un même e-mail : pause de quelques minutes ;
+- les messages d'erreur ne disent pas si un e-mail a un compte.
+"""
+import hashlib
+import hmac
+import re
+import secrets
+import shutil
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import psycopg
+from psycopg.rows import dict_row
+
+from plico.errors import AppError
+
+SESSION_DAYS = 30
+INVITATION_DAYS = 14
+MIN_PASSWORD_CHARS = 10
+SCRYPT = {"n": 2**14, "r": 8, "p": 1}  # recommandation OWASP pour scrypt
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+MAX_FAILURES, FAILURE_WINDOW_SECONDS = 5, 15 * 60
+USAGE_KINDS = {"ia": "requêtes à l'IA", "pages": "pages importées"}
+
+
+class AuthRequired(AppError):
+    status = 401
+
+
+class QuotaExceeded(AppError):
+    status = 429
+
+
+# --- Mots de passe et jetons ------------------------------------------------------------
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode(), salt=salt, dklen=32, **SCRYPT)
+    return f"scrypt${SCRYPT['n']}${SCRYPT['r']}${SCRYPT['p']}${salt.hex()}${digest.hex()}"
+
+
+def check_password(password: str, stored: str) -> bool:
+    try:
+        _, n, r, p, salt, digest = stored.split("$")
+        candidate = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), dklen=32,
+                                   n=int(n), r=int(r), p=int(p))
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(candidate.hex(), digest)  # comparaison en temps constant
+
+
+# Haché d'un mot de passe quelconque : vérifier un e-mail inconnu prend le même temps qu'un connu,
+# ce qui empêche de deviner quels e-mails ont un compte en chronométrant les réponses.
+_DUMMY_HASH = hash_password(secrets.token_hex(16))
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def validate_credentials(email: str, password: str) -> str:
+    email = email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise AppError("Adresse e-mail invalide.", 422)
+    if len(password) < MIN_PASSWORD_CHARS:
+        raise AppError(f"Mot de passe trop court : {MIN_PASSWORD_CHARS} caractères au moins.", 422)
+    return email
+
+
+# --- Utilisateurs ---------------------------------------------------------------------------
+
+_USER_COLUMNS = "id, email, is_admin, created_at, last_login_at"
+
+
+def count_users(connection: psycopg.Connection) -> int:
+    return connection.execute("SELECT count(*) FROM users").fetchone()[0]
+
+
+def get_user(connection: psycopg.Connection, user_id: int) -> dict | None:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE id = %s", (user_id,)).fetchone()
+
+
+def find_user(connection: psycopg.Connection, email: str) -> dict | None:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE lower(email) = lower(%s)",
+                              (email.strip(),)).fetchone()
+
+
+def create_user(connection: psycopg.Connection, email: str, password: str, is_admin: bool = False) -> dict:
+    email = validate_credentials(email, password)
+    try:
+        with connection.cursor(row_factory=dict_row) as cursor:
+            user = cursor.execute(
+                f"INSERT INTO users (email, password_hash, is_admin) VALUES (%s, %s, %s) RETURNING {_USER_COLUMNS}",
+                (email, hash_password(password), is_admin)).fetchone()
+    except psycopg.errors.UniqueViolation as error:
+        connection.rollback()
+        raise AppError("Un compte existe déjà avec cette adresse : connecte-toi.", 409) from error
+    connection.commit()
+    return user
+
+
+def claim_orphans(connection: psycopg.Connection, user_id: int) -> int:
+    """Le premier administrateur reprend les projets et le profil d'avant les comptes."""
+    claimed = connection.execute("UPDATE projects SET owner_id = %s WHERE owner_id IS NULL",
+                                 (user_id,)).rowcount
+    connection.execute(
+        "INSERT INTO profiles (user_id, name, signatory, description) "
+        "SELECT %s, name, signatory, description FROM company_profile WHERE id = 1 "
+        "ON CONFLICT (user_id) DO NOTHING", (user_id,))
+    connection.execute("DELETE FROM company_profile")
+    connection.commit()
+    return claimed
+
+
+# --- Connexion ------------------------------------------------------------------------------
+
+class LoginThrottle:
+    """Après 5 échecs pour un même e-mail en 15 minutes, on refuse pendant 15 minutes.
+
+    En mémoire : suffisant pour un seul processus serveur (à déplacer dans la base si on en lance
+    plusieurs)."""
+
+    def __init__(self):
+        self.failures: dict[str, list[float]] = {}
+        self.lock = threading.Lock()
+
+    def check(self, email: str) -> None:
+        with self.lock:
+            recent = [t for t in self.failures.get(email, []) if time.monotonic() - t < FAILURE_WINDOW_SECONDS]
+            self.failures[email] = recent
+        if len(recent) >= MAX_FAILURES:
+            raise AppError("Trop de tentatives de connexion : réessaie dans 15 minutes.", 429)
+
+    def fail(self, email: str) -> None:
+        with self.lock:
+            self.failures.setdefault(email, []).append(time.monotonic())
+
+    def success(self, email: str) -> None:
+        with self.lock:
+            self.failures.pop(email, None)
+
+
+def authenticate(connection: psycopg.Connection, email: str, password: str, throttle: LoginThrottle) -> dict:
+    email = email.strip().lower()
+    throttle.check(email)
+    row = connection.execute("SELECT id, password_hash FROM users WHERE lower(email) = %s", (email,)).fetchone()
+    if not check_password(password, row[1] if row else _DUMMY_HASH) or row is None:
+        throttle.fail(email)
+        raise AppError("E-mail ou mot de passe incorrect.", 401)  # sans dire lequel des deux
+    throttle.success(email)
+    connection.execute("UPDATE users SET last_login_at = now() WHERE id = %s", (row[0],))
+    connection.commit()
+    return get_user(connection, row[0])
+
+
+def open_session(connection: psycopg.Connection, user_id: int) -> str:
+    """Nouveau jeton de session ; renvoyé une seule fois, pour le cookie."""
+    token = secrets.token_urlsafe(32)
+    connection.execute("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (%s, %s, %s)",
+                       (_token_hash(token), user_id, datetime.now().astimezone() + timedelta(days=SESSION_DAYS)))
+    connection.execute("DELETE FROM sessions WHERE expires_at < now()")  # ménage des sessions expirées
+    connection.commit()
+    return token
+
+
+def session_user(connection: psycopg.Connection, token: str | None) -> dict | None:
+    if not token:
+        return None
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            f"SELECT {', '.join('u.' + c for c in _USER_COLUMNS.split(', '))} FROM sessions s "
+            "JOIN users u ON u.id = s.user_id WHERE s.token_hash = %s AND s.expires_at > now()",
+            (_token_hash(token),)).fetchone()
+
+
+def close_session(connection: psycopg.Connection, token: str | None) -> None:
+    if token:
+        connection.execute("DELETE FROM sessions WHERE token_hash = %s", (_token_hash(token),))
+        connection.commit()
+
+
+def change_password(connection: psycopg.Connection, user_id: int, current: str, new: str,
+                    keep_token: str | None = None) -> None:
+    stored = connection.execute("SELECT email, password_hash FROM users WHERE id = %s", (user_id,)).fetchone()
+    if stored is None or not check_password(current, stored[1]):
+        raise AppError("Mot de passe actuel incorrect.", 403)
+    validate_credentials(stored[0], new)
+    connection.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(new), user_id))
+    # Les autres appareils sont déconnectés : utile si le mot de passe avait fuité.
+    connection.execute("DELETE FROM sessions WHERE user_id = %s AND token_hash <> %s",
+                       (user_id, _token_hash(keep_token or "")))
+    connection.commit()
+
+
+def delete_account(connection: psycopg.Connection, user_id: int, password: str, pdf_dir: Path) -> int:
+    """Supprime le compte et TOUT ce qui lui appartient : projets, documents, fichiers, conversations…"""
+    stored = connection.execute("SELECT password_hash FROM users WHERE id = %s", (user_id,)).fetchone()
+    if stored is None or not check_password(password, stored[0]):
+        raise AppError("Mot de passe incorrect : le compte n'a pas été supprimé.", 403)
+    project_ids = [r[0] for r in connection.execute("SELECT id FROM projects WHERE owner_id = %s", (user_id,))]
+    connection.execute("DELETE FROM users WHERE id = %s", (user_id,))  # le reste suit (ON DELETE CASCADE)
+    connection.commit()
+    for project_id in project_ids:  # les PDF, hors de la base
+        shutil.rmtree(pdf_dir / str(project_id), ignore_errors=True)
+    return len(project_ids)
+
+
+# --- Invitations ----------------------------------------------------------------------------
+
+def create_invitation(connection: psycopg.Connection, created_by: int | None, note: str = "",
+                      days: int = INVITATION_DAYS) -> tuple[str, dict]:
+    """Code lisible (« PLICO-7K3M-Q9TD-XA2P ») ; seul son haché est gardé : il n'est montré qu'ici."""
+    alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # sans 0/O ni 1/I/L, faciles à confondre
+    code = "PLICO-" + "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(3))
+    with connection.cursor(row_factory=dict_row) as cursor:
+        invitation = cursor.execute(
+            "INSERT INTO invitations (code_hash, note, created_by, expires_at) VALUES (%s, %s, %s, %s) "
+            "RETURNING id, note, created_at, expires_at, used_at",
+            (_token_hash(code), note.strip()[:200] or None, created_by,
+             datetime.now().astimezone() + timedelta(days=days))).fetchone()
+    connection.commit()
+    return code, invitation
+
+
+def list_invitations(connection: psycopg.Connection) -> list[dict]:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            "SELECT i.id, i.note, i.created_at, i.expires_at, i.used_at, u.email AS used_by_email "
+            "FROM invitations i LEFT JOIN users u ON u.id = i.used_by ORDER BY i.id DESC").fetchall()
+
+
+def revoke_invitation(connection: psycopg.Connection, invitation_id: int) -> bool:
+    deleted = connection.execute("DELETE FROM invitations WHERE id = %s AND used_at IS NULL",
+                                 (invitation_id,)).rowcount
+    connection.commit()
+    return deleted > 0
+
+
+def sign_up(connection: psycopg.Connection, email: str, password: str, code: str) -> dict:
+    """Inscription : le code d'invitation est consommé dans la même transaction que la création."""
+    validate_credentials(email, password)
+    invalid = AppError("Code d'invitation invalide, déjà utilisé ou expiré.", 403)
+    with connection.transaction():
+        row = connection.execute(
+            "SELECT id FROM invitations WHERE code_hash = %s AND used_at IS NULL AND expires_at > now() FOR UPDATE",
+            (_token_hash(code.strip().upper()),)).fetchone()
+        if row is None:
+            raise invalid
+        if find_user(connection, email):
+            raise AppError("Un compte existe déjà avec cette adresse : connecte-toi.", 409)
+        with connection.cursor(row_factory=dict_row) as cursor:
+            user = cursor.execute(
+                f"INSERT INTO users (email, password_hash) VALUES (%s, %s) RETURNING {_USER_COLUMNS}",
+                (email.strip().lower(), hash_password(password))).fetchone()
+        connection.execute("UPDATE invitations SET used_by = %s, used_at = now() WHERE id = %s", (user["id"], row[0]))
+    connection.commit()
+    return user
+
+
+# --- Quotas ----------------------------------------------------------------------------------
+
+def _today_start() -> datetime:
+    return datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def usage_today(connection: psycopg.Connection, user_id: int) -> dict[str, int]:
+    rows = connection.execute(
+        "SELECT kind, coalesce(sum(units), 0) FROM usage_events WHERE user_id = %s AND created_at >= %s "
+        "GROUP BY kind", (user_id, _today_start())).fetchall()
+    return {kind: 0 for kind in USAGE_KINDS} | {kind: int(total) for kind, total in rows}
+
+
+def total_pages(connection: psycopg.Connection, user_id: int) -> int:
+    return connection.execute(
+        "SELECT coalesce(sum(d.page_count), 0) FROM documents d JOIN projects p ON p.id = d.project_id "
+        "WHERE p.owner_id = %s", (user_id,)).fetchone()[0]
+
+
+def check_quota(connection: psycopg.Connection, user: dict, kind: str, units: int, limits: dict) -> None:
+    """Refuse (429) une action qui dépasserait le quota du jour. Les administrateurs n'en ont pas."""
+    if user.get("is_admin"):
+        return
+    used = usage_today(connection, user["id"])[kind]
+    if used + units > limits[kind]:
+        raise QuotaExceeded(
+            f"Quota du jour atteint : {limits[kind]} {USAGE_KINDS[kind]} par jour"
+            + (f" (déjà {used})" if used else "") + ". Il se renouvelle à minuit.")
+    if kind == "pages" and total_pages(connection, user["id"]) + units > limits["pages_total"]:
+        raise QuotaExceeded(f"Espace plein : {limits['pages_total']} pages au total par compte. "
+                            "Supprime d'anciens documents ou projets pour en ajouter.")
+
+
+def record_usage(connection: psycopg.Connection, user_id: int, kind: str, units: int = 1) -> None:
+    connection.execute("INSERT INTO usage_events (user_id, kind, units) VALUES (%s, %s, %s)",
+                       (user_id, kind, units))
+    connection.commit()

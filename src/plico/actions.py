@@ -379,14 +379,15 @@ def delete_task(connection: psycopg.Connection, task_id: int) -> bool:
     return deleted > 0
 
 
-def upcoming(connection: psycopg.Connection, days: int = 30) -> list[dict]:
+def upcoming(connection: psycopg.Connection, days: int = 30, owner_id: int | None = None) -> list[dict]:
     """Rappels : échéances non faites de tous les projets, en retard ou dans les `days` jours."""
     with connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(
             f"SELECT {', '.join('t.' + c for c in _TASK_COLUMNS.split(', '))}, p.name AS project_name "
             "FROM tasks t JOIN projects p ON p.id = t.project_id "
             "WHERE NOT t.done AND t.due_at IS NOT NULL AND t.due_at <= %s "
-            "ORDER BY t.due_at", (datetime.now().astimezone() + timedelta(days=days),)).fetchall()
+            "AND (%s::bigint IS NULL OR p.owner_id = %s) ORDER BY t.due_at",
+            (datetime.now().astimezone() + timedelta(days=days), owner_id, owner_id)).fetchall()
 
 
 def follow_up_text(tasks: list[dict], proposals: list[dict], drafts: list[dict] = (),
@@ -457,27 +458,31 @@ def clean_text(content: str) -> str:
     return re.sub(r"[ \t]*" + CITATION_RE.pattern, "", content).strip()
 
 
-# --- Mon entreprise ---------------------------------------------------------------------------
+# --- Mon entreprise : un profil par compte -----------------------------------------------------
 
 PROFILE_FIELDS = ("name", "signatory", "description")
 MAX_PROFILE_CHARS = 5000
 
 
-def get_profile(connection: psycopg.Connection) -> dict:
+def get_profile(connection: psycopg.Connection, user_id: int | None) -> dict:
+    """« Mon entreprise » d'un compte (vide s'il n'est pas rempli)."""
+    empty = {"name": None, "signatory": None, "description": None, "updated_at": None}
+    if user_id is None:
+        return empty
     with connection.cursor(row_factory=dict_row) as cursor:
-        profile = cursor.execute("SELECT name, signatory, description, updated_at FROM company_profile "
-                                 "WHERE id = 1").fetchone()
-    return profile or {"name": None, "signatory": None, "description": None, "updated_at": None}
+        profile = cursor.execute("SELECT name, signatory, description, updated_at FROM profiles "
+                                 "WHERE user_id = %s", (user_id,)).fetchone()
+    return profile or empty
 
 
-def save_profile(connection: psycopg.Connection, **fields) -> dict:
+def save_profile(connection: psycopg.Connection, user_id: int, **fields) -> dict:
     values = [fields.get(key) or None for key in PROFILE_FIELDS]
     connection.execute(
-        "INSERT INTO company_profile (id, name, signatory, description) VALUES (1, %s, %s, %s) "
-        "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, signatory = EXCLUDED.signatory, "
-        "description = EXCLUDED.description, updated_at = now()", values)
+        "INSERT INTO profiles (user_id, name, signatory, description) VALUES (%s, %s, %s, %s) "
+        "ON CONFLICT (user_id) DO UPDATE SET name = EXCLUDED.name, signatory = EXCLUDED.signatory, "
+        "description = EXCLUDED.description, updated_at = now()", [user_id, *values])
     connection.commit()
-    return get_profile(connection)
+    return get_profile(connection, user_id)
 
 
 def profile_text(profile: dict) -> str:

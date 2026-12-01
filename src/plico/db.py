@@ -25,6 +25,7 @@ MARKET_TYPES = {"public": "Marché public", "prive": "Marché privé"}
 PROJECT_FIELDS = (
     "name", "role", "status", "market_type", "reference", "organization", "deadline", "notes",
 )
+CREATE_FIELDS = (*PROJECT_FIELDS, "owner_id")  # le propriétaire est fixé à la création, jamais modifié
 CONNECT_TIMEOUT_SECONDS = 5
 
 
@@ -215,6 +216,60 @@ CREATE TABLE company_profile (
 """
 
 
+MIGRATION_9_ACCOUNTS = """
+-- Comptes : chaque projet appartient à un utilisateur, qui seul peut le voir.
+CREATE TABLE users (
+    id BIGSERIAL PRIMARY KEY,
+    email TEXT NOT NULL,
+    password_hash TEXT NOT NULL,  -- scrypt avec sel : le mot de passe n'est jamais stocké
+    is_admin BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_login_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX users_email_idx ON users (lower(email));
+-- Sessions : seul le haché du jeton est gardé ; le jeton lui-même n'existe que dans le cookie.
+CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX sessions_user_idx ON sessions (user_id);
+-- Bêta sur invitation : un code par personne, à usage unique, montré une seule fois.
+CREATE TABLE invitations (
+    id BIGSERIAL PRIMARY KEY,
+    code_hash TEXT NOT NULL UNIQUE,
+    note TEXT,
+    created_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    used_at TIMESTAMPTZ
+);
+-- NULL : projet créé avant les comptes, rattaché au premier administrateur (plico create-admin).
+ALTER TABLE projects ADD COLUMN owner_id BIGINT REFERENCES users(id) ON DELETE CASCADE;
+CREATE INDEX projects_owner_idx ON projects (owner_id, updated_at DESC);
+-- « Mon entreprise », un profil par compte (company_profile, l'ancien profil unique, est repris
+-- par le premier administrateur).
+CREATE TABLE profiles (
+    user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT,
+    signatory TEXT,
+    description TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Consommation, pour les quotas : requêtes à l'IA et pages importées.
+CREATE TABLE usage_events (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('ia', 'pages')),
+    units INT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX usage_events_user_idx ON usage_events (user_id, kind, created_at);
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -226,6 +281,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (6, MIGRATION_6_INDEX_AND_READING),
         (7, MIGRATION_7_ACTIONS),
         (8, MIGRATION_8_DOCUMENTS_AND_DECISIONS),
+        (9, MIGRATION_9_ACCOUNTS),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("
@@ -258,10 +314,12 @@ FROM projects p LEFT JOIN documents d ON d.project_id = p.id
 """
 
 
-def list_projects(connection: psycopg.Connection) -> list[dict]:
+def list_projects(connection: psycopg.Connection, owner_id: int | None = None) -> list[dict]:
+    """Les projets d'un compte ; sans compte (ligne de commande, sur le serveur) : tous."""
     with connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(
-            _PROJECT_SELECT + " GROUP BY p.id ORDER BY p.updated_at DESC"
+            _PROJECT_SELECT + " WHERE %(owner)s::bigint IS NULL OR p.owner_id = %(owner)s"
+            " GROUP BY p.id ORDER BY p.updated_at DESC", {"owner": owner_id}
         ).fetchall()
 
 
@@ -273,7 +331,7 @@ def get_project(connection: psycopg.Connection, project_id: int) -> dict | None:
 
 
 def create_project(connection: psycopg.Connection, **fields) -> dict:
-    fields = {k: v for k, v in fields.items() if k in PROJECT_FIELDS and v is not None}
+    fields = {k: v for k, v in fields.items() if k in CREATE_FIELDS and v is not None}
     fields.setdefault("role", "soumissionnaire")
     fields.setdefault("status", STATUSES[fields["role"]][0])
     columns = ", ".join(fields)

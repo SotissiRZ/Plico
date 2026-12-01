@@ -4,6 +4,7 @@
 
 ## Déjà en place
 
+- **Comptes** : inscription sur invitation (bêta fermée), connexion par e-mail et mot de passe ; chaque utilisateur ne voit que ses projets et leurs données ; quotas par jour ; suppression du compte et de toutes ses données
 - Projets : un par appel d'offres, avec rôle (soumissionnaire ou acheteur), statut, référence, maître d'ouvrage, date limite ; recherche et questions limitées au projet ouvert
 - Lecture des PDF page par page, avec OCR français pour les pages scannées
 - Découpage qui conserve la page et l'article
@@ -34,7 +35,9 @@ Le projet sert aussi à apprendre l'IA agentique : il est construit étape par �
 | 3. Agent | Boucle agentique avec appel d'outils, indépendante du fournisseur, étapes visibles | Fait |
 | 4a. Actions | Validation humaine des propositions de l'agent ; checklist, échéancier et rappels | Fait |
 | 4b. Actions | Rédaction de documents (export Word), aide au go / no-go, profil de l'entreprise | Fait |
-| 5. Mise en ligne | Comptes, traitement en arrière-plan, stockage, hébergement, quotas, confidentialité | À faire |
+| 5a. Comptes | Invitations, connexion, cloisonnement par compte, quotas, suppression du compte | Fait |
+| 5b. Production | Image Docker, HTTPS, traitements en arrière-plan, rappels par e-mail, sauvegardes, clé d'IA personnelle | À faire |
+| 5c. Mise en ligne | Serveur avec Docker, nom de domaine, service d'e-mails, déploiement | À faire |
 
 ## Installation
 
@@ -48,11 +51,14 @@ cp .env.example .env             # puis choisis le fournisseur d’IA et mets sa
 docker compose up -d             # port 5433 déjà pris ? PLICO_DB_PORT=5435 docker compose up -d, et DATABASE_URL en conséquence
 export PYTHONPATH=src            # Windows PowerShell : $env:PYTHONPATH="src"
 python -m plico init-db
+python -m plico create-admin ton@email   # le premier compte (reprend les projets existants)
 ```
 
 ## Utilisation
 
 ### Interface web
+
+Connecte-toi avec le compte administrateur. Pour inviter quelqu'un : « Invitations » en bas de la barre latérale (ou `python -m plico invite --note "Cabinet X"`), puis envoie-lui le code ; il s'inscrit avec « Créer un compte ». « Mon compte » montre la consommation du jour, permet de changer de mot de passe et de supprimer le compte.
 
 ```bash
 python -m plico serve
@@ -194,6 +200,17 @@ La proposition est enregistrée dès que l'agent la fait, puis rattachée à la 
 **Mon entreprise** : un seul profil tant qu'il n'y a pas de comptes (étape 5), donné à l'agent dans ses consignes, avec la règle de n'utiliser que ce qui y est écrit.
 
 **Rappels** : pour l'instant, à l'écran : la page d'accueil liste les échéances non faites des 30 prochains jours et celles en retard, la liste des projets montre l'échéance la plus proche et un badge « À valider ». Les rappels par e-mail ou notification demandent un traitement en arrière-plan : ils viendront avec la mise en ligne (étape 5). Les dates sans fuseau sont lues à l'heure du serveur.
+
+## Comptes et confidentialité
+
+Plico est prévu pour plusieurs entreprises à la fois : chaque projet appartient à un compte (`projects.owner_id`), et **toute** route qui touche une donnée (projet, document, PDF, conversation, proposition, tâche, document rédigé) vérifie d'abord qu'elle appartient au compte connecté. Sinon la réponse est 404, pas 403 : on ne révèle même pas que la donnée existe. Un test parcourt toutes ces routes avec un second compte. « Mon entreprise » et les rappels sont aussi propres à chaque compte.
+
+- **Mots de passe** : jamais stockés, seulement leur haché scrypt avec un sel aléatoire (bibliothèque standard de Python). Comparaison en temps constant ; un e-mail inconnu prend le même temps qu'un connu, et le message d'erreur ne dit pas lequel des deux est faux. Après 5 échecs en 15 minutes pour un même e-mail, pause de 15 minutes.
+- **Sessions** : jeton aléatoire dans un cookie `HttpOnly` (illisible par le JavaScript de la page) et `SameSite=Lax` (non envoyé par les formulaires d'autres sites, ce qui protège des requêtes forgées) ; `Secure` en ligne (`PLICO_SECURE_COOKIES=1`). La base ne garde que le haché du jeton : une fuite de la base ne donne accès à aucun compte. Changer de mot de passe déconnecte les autres appareils.
+- **Invitations** : code à usage unique (`PLICO-XXXX-XXXX-XXXX`), valable 14 jours, haché en base et montré une seule fois ; il est consommé dans la même transaction que la création du compte.
+- **Quotas** (par compte et par jour, réglables dans `.env`) : requêtes à l'IA (questions, agent, fiches), pages importées par jour, pages stockées au total. Vérifiés avant l'action (refus 429 avec un message clair), comptés après la réussite : une panne du fournisseur ne consomme pas de quota. L'administrateur n'en a pas. La clé d'IA personnelle (sans quota) viendra avec l'étape 5b.
+- **Suppression du compte** : avec le mot de passe ; projets, documents, index, conversations, suivi, documents rédigés et fichiers PDF sont effacés.
+- **Fournisseur d'IA** : les documents sont envoyés au fournisseur configuré. L'offre gratuite de Gemini autorise Google à utiliser ces contenus pour améliorer ses produits : pour des dossiers de clients, utiliser une offre payante (quel que soit le fournisseur).
 
 ## Choix techniques
 

@@ -1,4 +1,4 @@
-"""Interface web locale : projets, documents, recherche, questions, agent et suivi."""
+"""Interface web : comptes, projets, documents, recherche, questions, agent et suivi."""
 import json
 import logging
 import shutil
@@ -11,12 +11,13 @@ from pathlib import Path
 from typing import Literal
 
 import psycopg
+import pymupdf
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from plico import actions
+from plico import accounts, actions
 from plico import db as store
 from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import Generator
@@ -37,6 +38,7 @@ DEFAULT_PDF_DIR = Path("data/pdfs")
 MAX_UPLOAD_MB = 50
 Role = Literal["soumissionnaire", "acheteur"]
 MarketType = Literal["public", "prive"]
+SESSION_COOKIE = "plico_session"
 
 # Libellés des champs et traduction des erreurs de validation de Pydantic (en anglais).
 FIELD_LABELS = {
@@ -46,7 +48,8 @@ FIELD_LABELS = {
     "query": "Question", "k": "Nombre de passages", "document_id": "Document", "file": "Fichier",
     "kind": "Type", "label": "Intitulé", "due_at": "Échéance", "done": "Fait", "items": "Éléments",
     "title": "Titre", "content": "Texte", "decision": "Décision", "signatory": "Signataire",
-    "description": "Présentation",
+    "description": "Présentation", "email": "E-mail", "password": "Mot de passe",
+    "invitation": "Code d'invitation", "current": "Mot de passe actuel", "new": "Nouveau mot de passe",
 }
 
 
@@ -128,6 +131,29 @@ class Profile(BaseModel):
     description: str | None = Field(default=None, max_length=actions.MAX_PROFILE_CHARS)
 
 
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class SignupRequest(LoginRequest):
+    invitation: str = Field(min_length=4, max_length=40)
+
+
+class PasswordChange(BaseModel):
+    current: str = Field(min_length=1, max_length=200)
+    new: str = Field(min_length=1, max_length=200)
+
+
+class AccountDelete(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+
+
+class InvitationCreate(BaseModel):
+    note: str = Field(default="", max_length=200)
+    days: int = Field(default=accounts.INVITATION_DAYS, ge=1, le=90)
+
+
 class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     k: int = Field(default=8, ge=1, le=30)
@@ -142,6 +168,20 @@ def _unexpected(error: Exception) -> str:
     log.error("Erreur inattendue [%s]", reference, exc_info=error)
     return (f"Erreur inattendue du serveur (référence {reference}). "
             "Réessaie ; si elle persiste, le détail est dans le journal du serveur.")
+
+
+def jsonable(row: dict) -> dict:
+    """Ligne de la base -> JSON (dates en texte), pour les réponses construites à la main."""
+    return json.loads(json.dumps(row, default=str))
+
+
+def _page_count(path: Path) -> int:
+    """Nombre de pages, lu avant l'import pour le quota ; un PDF illisible sera signalé par l'import."""
+    try:
+        with pymupdf.open(path) as document:
+            return document.page_count
+    except Exception:
+        return 0
 
 
 def _ndjson(event: dict) -> str:
@@ -186,11 +226,46 @@ def create_app(
         store.check_index(connection, embedder.name, embedder.dimension)
         return embedder
 
-    def project_or_404(project_id: int, connection=Depends(db)) -> dict:
+    # --- Comptes : chaque requête est faite par un utilisateur, qui ne voit que ses données ---
+
+    throttle = accounts.LoginThrottle()
+    limits = settings.limits
+
+    def current_user(request: Request, connection=Depends(db)) -> dict:
+        user = accounts.session_user(connection, request.cookies.get(SESSION_COOKIE))
+        if user is None:
+            raise accounts.AuthRequired("Connecte-toi pour continuer.")
+        return user
+
+    def admin_user(user=Depends(current_user)) -> dict:
+        if not user["is_admin"]:
+            raise HTTPException(403, "Réservé à l'administrateur")
+        return user
+
+    def owned_project(connection, project_id: int, user: dict, missing: str = "Projet introuvable") -> dict:
+        """Le projet, s'il appartient à l'utilisateur. Sinon 404, et non 403 : on ne révèle même
+        pas qu'il existe. Toute donnée (document, conversation, tâche…) passe par ce contrôle."""
         project = store.get_project(connection, project_id)
-        if project is None:
-            raise HTTPException(404, "Projet introuvable")
+        if project is None or project["owner_id"] != user["id"]:
+            raise HTTPException(404, missing)
         return project
+
+    def owned(item: dict | None, missing: str, connection, user: dict) -> dict:
+        if item is None:
+            raise HTTPException(404, missing)
+        owned_project(connection, item["project_id"], user, missing)
+        return item
+
+    def project_or_404(project_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+        return owned_project(connection, project_id, user)
+
+    def with_session(body: dict, token: str, status: int = 200) -> JSONResponse:
+        response = JSONResponse(body, status)
+        # HttpOnly : illisible par le JavaScript ; SameSite=Lax : non envoyé par les formulaires
+        # d'autres sites ; Secure (en ligne) : seulement en HTTPS.
+        response.set_cookie(SESSION_COOKIE, token, max_age=accounts.SESSION_DAYS * 86400, httponly=True,
+                            samesite="lax", secure=settings.secure_cookies, path="/")
+        return response
 
     def pdf_path(document: dict) -> Path:
         """Fichiers rangés par projet ; les PDF d'avant les projets sont restés à la racine."""
@@ -226,6 +301,64 @@ def create_app(
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
+    # --- Inscription, connexion, compte ---------------------------------------------
+
+    @app.get("/api/auth/status")
+    def auth_status(connection=Depends(db)) -> dict:
+        """Avant toute connexion : existe-t-il déjà un compte (sinon, créer l'administrateur) ?"""
+        return {"has_users": accounts.count_users(connection) > 0}
+
+    @app.post("/api/auth/signup", status_code=201)
+    def signup(body: SignupRequest, connection=Depends(db)) -> JSONResponse:
+        user = accounts.sign_up(connection, body.email, body.password, body.invitation)
+        return with_session(jsonable(user), accounts.open_session(connection, user["id"]), 201)
+
+    @app.post("/api/auth/login")
+    def login(body: LoginRequest, connection=Depends(db)) -> JSONResponse:
+        user = accounts.authenticate(connection, body.email, body.password, throttle)
+        return with_session(jsonable(user), accounts.open_session(connection, user["id"]))
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request, connection=Depends(db)) -> JSONResponse:
+        accounts.close_session(connection, request.cookies.get(SESSION_COOKIE))
+        response = JSONResponse({"logged_out": True})
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    @app.get("/api/me")
+    def me(user=Depends(current_user), connection=Depends(db)) -> dict:
+        return {**user, "usage": accounts.usage_today(connection, user["id"]),
+                "pages_total": accounts.total_pages(connection, user["id"]),
+                "limits": None if user["is_admin"] else limits}
+
+    @app.post("/api/me/password")
+    def password(body: PasswordChange, request: Request, user=Depends(current_user), connection=Depends(db)) -> dict:
+        accounts.change_password(connection, user["id"], body.current, body.new,
+                                 keep_token=request.cookies.get(SESSION_COOKIE))
+        return {"changed": True}
+
+    @app.delete("/api/me")
+    def delete_me(body: AccountDelete, user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
+        deleted = accounts.delete_account(connection, user["id"], body.password, pdf_dir)
+        response = JSONResponse({"deleted": True, "projects": deleted})
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    @app.get("/api/admin/invitations")
+    def invitations(_admin=Depends(admin_user), connection=Depends(db)) -> list[dict]:
+        return accounts.list_invitations(connection)
+
+    @app.post("/api/admin/invitations", status_code=201)
+    def invite(body: InvitationCreate, admin=Depends(admin_user), connection=Depends(db)) -> dict:
+        code, invitation = accounts.create_invitation(connection, admin["id"], body.note, body.days)
+        return {"code": code, **invitation}  # le code n'est montré qu'ici, une seule fois
+
+    @app.delete("/api/admin/invitations/{invitation_id}")
+    def revoke(invitation_id: int, _admin=Depends(admin_user), connection=Depends(db)) -> dict:
+        if not accounts.revoke_invitation(connection, invitation_id):
+            raise HTTPException(404, "Invitation introuvable ou déjà utilisée")
+        return {"deleted": invitation_id}
+
     @app.get("/api/meta")
     def meta() -> dict:
         return {"roles": store.ROLES, "statuses": store.STATUSES, "market_types": store.MARKET_TYPES,
@@ -236,13 +369,13 @@ def create_app(
     # --- Projets -----------------------------------------------------------------
 
     @app.get("/api/projects")
-    def projects(connection=Depends(db)) -> list[dict]:
-        return store.list_projects(connection)
+    def projects(connection=Depends(db), user=Depends(current_user)) -> list[dict]:
+        return store.list_projects(connection, user["id"])
 
     @app.post("/api/projects", status_code=201)
-    def create(body: ProjectCreate, connection=Depends(db)) -> dict:
+    def create(body: ProjectCreate, connection=Depends(db), user=Depends(current_user)) -> dict:
         check_status(body.role, body.status)
-        return store.create_project(connection, **body.model_dump(exclude_none=True))
+        return store.create_project(connection, **body.model_dump(exclude_none=True), owner_id=user["id"])
 
     @app.get("/api/projects/{project_id}")
     def project(project=Depends(project_or_404)) -> dict:
@@ -281,6 +414,7 @@ def create_app(
         project=Depends(project_or_404),
         connection=Depends(db),
         embedder=Depends(get_embedder),
+        user=Depends(current_user),
     ) -> dict:
         filename = Path(file.filename or "").name  # retire tout chemin envoyé par le navigateur
         if not filename.lower().endswith(".pdf"):
@@ -297,22 +431,23 @@ def create_app(
                     if out.tell() + len(block) > limit:
                         raise HTTPException(413, f"Fichier trop volumineux ({MAX_UPLOAD_MB} Mo maximum)")
                     out.write(block)
+            accounts.check_quota(connection, user, "pages", _page_count(tmp_path), limits)
             result = ingest_pdf(connection, tmp_path, embedder, project["id"])
             shutil.move(tmp_path, target_dir / filename)
+        accounts.record_usage(connection, user["id"], "pages", result["pages"])
         return result
 
     @app.delete("/api/documents/{document_id}")
-    def remove_document(document_id: int, connection=Depends(db)) -> dict:
-        document = store.get_document(connection, document_id)
-        if document is None or not store.delete_document(connection, document_id):
-            raise HTTPException(404, "Document introuvable")
+    def remove_document(document_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+        document = owned(store.get_document(connection, document_id), "Document introuvable", connection, user)
+        store.delete_document(connection, document_id)
         pdf_path(document).unlink(missing_ok=True)
         return {"deleted": document_id}
 
     @app.get("/api/documents/{document_id}/file")
-    def pdf_file(document_id: int, connection=Depends(db)) -> FileResponse:
-        document = store.get_document(connection, document_id)
-        if document is None or not pdf_path(document).is_file():
+    def pdf_file(document_id: int, connection=Depends(db), user=Depends(current_user)) -> FileResponse:
+        document = owned(store.get_document(connection, document_id), "Fichier PDF introuvable", connection, user)
+        if not pdf_path(document).is_file():
             raise HTTPException(404, "Fichier PDF introuvable")
         return FileResponse(
             pdf_path(document), media_type="application/pdf", content_disposition_type="inline"
@@ -358,7 +493,9 @@ def create_app(
         connection=Depends(db),
         embedder=Depends(checked_embedder),
         generator=Depends(get_generator),
+        user=Depends(current_user),
     ):
+        accounts.check_quota(connection, user, "ia", 1, limits)
         messages = conversation_messages(project, request.conversation_id, connection)
         standalone, answer = answer_in_conversation(
             connection, request.query, history_from_messages(messages), embedder, generator,
@@ -372,6 +509,7 @@ def create_app(
             "checks": [asdict(c) for c in answer.checks],
             "sources": [asdict(s) for s in answer.sources],
         }
+        accounts.record_usage(connection, user["id"], "ia")
         return reply(project, request, payload, answer.text, connection)
 
     @app.post("/api/projects/{project_id}/agent")
@@ -381,12 +519,14 @@ def create_app(
         connection=Depends(db),
         embedder=Depends(checked_embedder),
         generator=Depends(get_generator),
+        user=Depends(current_user),
     ) -> StreamingResponse:
         """L'agent mène sa recherche ; chaque étape est envoyée dès qu'elle commence et finit.
 
         Réponse en flux (une ligne JSON par événement : step, note, puis answer ou error) :
         l'écran montre ce que fait l'agent au lieu d'une attente muette de 10 à 30 s.
         """
+        accounts.check_quota(connection, user, "ia", 1, limits)  # avant le flux : vraie erreur 429
         history = history_from_messages(conversation_messages(project, request.conversation_id, connection))
 
         def events() -> Iterator[str]:
@@ -405,6 +545,7 @@ def create_app(
                                 request.query, payload["answer"], payload)
                             actions.link_conversation(stream_connection,
                                                       [p["id"] for p in payload["proposals"]], conversation_id)
+                            accounts.record_usage(stream_connection, user["id"], "ia")
                             event = {"type": "answer", "conversation_id": conversation_id, **payload}
                         yield _ndjson(event)
             except Exception as error:  # le statut HTTP est déjà parti : l'erreur devient un événement
@@ -420,17 +561,11 @@ def create_app(
     # L'agent ne fait que proposer ; ces routes, appelées par un clic de l'utilisateur,
     # sont les seules à créer ou modifier des tâches.
 
-    def proposal_or_404(proposal_id: int, connection=Depends(db)) -> dict:
-        proposal = actions.get_proposal(connection, proposal_id)
-        if proposal is None:
-            raise HTTPException(404, "Proposition introuvable")
-        return proposal
+    def proposal_or_404(proposal_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+        return owned(actions.get_proposal(connection, proposal_id), "Proposition introuvable", connection, user)
 
-    def task_or_404(task_id: int, connection=Depends(db)) -> dict:
-        task = actions.get_task(connection, task_id)
-        if task is None:
-            raise HTTPException(404, "Tâche introuvable")
-        return task
+    def task_or_404(task_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+        return owned(actions.get_task(connection, task_id), "Tâche introuvable", connection, user)
 
     @app.get("/api/projects/{project_id}/proposals")
     def proposals(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
@@ -469,11 +604,8 @@ def create_app(
         actions.delete_task(connection, task["id"])
         return {"deleted": task["id"]}
 
-    def draft_or_404(draft_id: int, connection=Depends(db)) -> dict:
-        draft = actions.get_draft(connection, draft_id)
-        if draft is None:
-            raise HTTPException(404, "Document introuvable")
-        return draft
+    def draft_or_404(draft_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+        return owned(actions.get_draft(connection, draft_id), "Document introuvable", connection, user)
 
     @app.get("/api/projects/{project_id}/drafts")
     def drafts(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
@@ -501,17 +633,18 @@ def create_app(
             headers={"Content-Disposition": f'attachment; filename="{filename_for(draft["title"])}"'})
 
     @app.get("/api/profile")
-    def profile(connection=Depends(db)) -> dict:
-        return actions.get_profile(connection)
+    def profile(connection=Depends(db), user=Depends(current_user)) -> dict:
+        return actions.get_profile(connection, user["id"])
 
     @app.put("/api/profile")
-    def save_profile(body: Profile, connection=Depends(db)) -> dict:
-        return actions.save_profile(connection, **{k: (v or "").strip() for k, v in body.model_dump().items()})
+    def save_profile(body: Profile, connection=Depends(db), user=Depends(current_user)) -> dict:
+        return actions.save_profile(connection, user["id"],
+                                    **{k: (v or "").strip() for k, v in body.model_dump().items()})
 
     @app.get("/api/upcoming")
-    def upcoming(days: int = 30, connection=Depends(db)) -> list[dict]:
-        """Rappels : échéances en retard ou à venir, tous projets confondus."""
-        return actions.upcoming(connection, max(1, min(days, 365)))
+    def upcoming(days: int = 30, connection=Depends(db), user=Depends(current_user)) -> list[dict]:
+        """Rappels : échéances en retard ou à venir, tous les projets du compte."""
+        return actions.upcoming(connection, max(1, min(days, 365)), user["id"])
 
     # --- Fiche de synthèse ---------------------------------------------------------
 
@@ -525,9 +658,12 @@ def create_app(
         connection=Depends(db),
         embedder=Depends(checked_embedder),
         generator=Depends(get_generator),
+        user=Depends(current_user),
     ) -> dict:
+        accounts.check_quota(connection, user, "ia", 1, limits)
         # Synchrone (10 à 30 s) : un traitement en arrière-plan viendra avec la mise en ligne.
         built = build_fiche(connection, project["id"], embedder, generator)
+        accounts.record_usage(connection, user["id"], "ia")
         return {"fiche": store.save_fiche(connection, project["id"], built), "labels": LABELS}
 
     # --- Conversations -----------------------------------------------------------
@@ -537,16 +673,14 @@ def create_app(
         return store.list_conversations(connection, project["id"])
 
     @app.get("/api/conversations/{conversation_id}")
-    def conversation(conversation_id: int, connection=Depends(db)) -> dict:
-        found = store.get_conversation(connection, conversation_id)
-        if found is None:
-            raise HTTPException(404, "Conversation introuvable")
+    def conversation(conversation_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+        found = owned(store.get_conversation(connection, conversation_id), "Conversation introuvable", connection, user)
         return {**found, "messages": store.list_messages(connection, conversation_id)}
 
     @app.delete("/api/conversations/{conversation_id}")
-    def remove_conversation(conversation_id: int, connection=Depends(db)) -> dict:
-        if not store.delete_conversation(connection, conversation_id):
-            raise HTTPException(404, "Conversation introuvable")
+    def remove_conversation(conversation_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+        owned(store.get_conversation(connection, conversation_id), "Conversation introuvable", connection, user)
+        store.delete_conversation(connection, conversation_id)
         return {"deleted": conversation_id}
 
     return app

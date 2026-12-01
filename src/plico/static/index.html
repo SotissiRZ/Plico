@@ -31,6 +31,26 @@
   .brand small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
   .project-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px;
                   overflow-y: auto; }
+  /* --- Comptes : écran de connexion, bloc du compte, fenêtres --- */
+  .auth { position: fixed; inset: 0; z-index: 200; background: var(--bg); display: grid; place-items: center; padding: 16px; }
+  .auth[hidden] { display: none; }
+  .auth-card { width: min(400px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+               padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+  .auth-card form { display: flex; flex-direction: column; gap: 12px; }
+  .auth-card .seg { align-self: flex-start; }
+  .account-box { margin-top: auto; border-top: 1px solid var(--line); padding-top: 10px; display: flex;
+                 flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
+  .account-box .who { flex: 1 1 100%; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .account-box button { padding: 4px 10px; font-size: 13px; }
+  .account-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+  .account-form h1 { margin: 0; font-size: 18px; }
+  .field-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
+  .field-row input { flex: 1 1 180px; width: auto; }
+  .usage-row { font-size: 13px; margin-bottom: 10px; }
+  .usage-row .progress span { background: var(--accent); }
+  .usage-row .progress.full span { background: var(--danger); }
+  .invite-code { font: 600 16px ui-monospace, monospace; background: var(--accent-soft); color: var(--accent);
+                 padding: 8px 12px; border-radius: 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .project-item { display: block; width: 100%; text-align: left; border: 1px solid transparent;
                   padding: 10px; border-radius: 8px; background: none; }
   .project-item:hover { background: var(--bg); }
@@ -365,6 +385,7 @@
     <button id="open-profile" type="button" title="Ce que l'agent sait de ton entreprise">Mon entreprise</button>
     <input id="filter" type="search" placeholder="Filtrer les projets…" aria-label="Filtrer les projets">
     <ul class="project-list" id="projects"><li class="muted">Chargement…</li></ul>
+    <div class="account-box" id="account-box"></div>
   </aside>
   <main id="main"></main>
 </div>
@@ -399,6 +420,68 @@
       <button type="button" id="dialog-cancel">Annuler</button>
       <button type="submit" class="primary" id="dialog-submit">Créer le projet</button>
     </div>
+  </form>
+</dialog>
+
+<!-- Connexion : tant qu'on n'est pas connecté, rien d'autre n'est affiché. -->
+<div id="auth" class="auth" hidden>
+  <div class="auth-card">
+    <div class="brand">Plico<small>Vos appels d'offres, sourcés et suivis</small></div>
+    <div class="seg" role="group" aria-label="Connexion ou inscription">
+      <button type="button" data-auth="login" class="on">Se connecter</button>
+      <button type="button" data-auth="signup">Créer un compte</button>
+    </div>
+    <form id="auth-form">
+      <label class="field"><span>E-mail</span><input name="email" type="email" autocomplete="email" required></label>
+      <label class="field"><span>Mot de passe</span>
+        <input name="password" type="password" autocomplete="current-password" required minlength="1">
+        <small class="signup-only" hidden>10 caractères au moins.</small></label>
+      <label class="field signup-only" hidden><span>Code d'invitation</span>
+        <input name="invitation" autocomplete="off" placeholder="PLICO-XXXX-XXXX-XXXX">
+        <small>Plico est en bêta fermée : l'inscription se fait sur invitation.</small></label>
+      <div class="error-box" id="auth-error" hidden></div>
+      <button type="submit" class="primary" id="auth-submit">Se connecter</button>
+    </form>
+    <p class="muted" id="auth-first" hidden style="font-size:13px">Aucun compte n'existe encore. Crée le compte
+      administrateur sur le serveur : <code>python -m plico create-admin ton@email</code>, puis connecte-toi.</p>
+  </div>
+</div>
+
+<dialog id="account-dialog">
+  <form method="dialog" class="account-form">
+    <h1>Mon compte</h1>
+    <p class="muted" id="account-email" style="margin:0"></p>
+    <div id="account-usage"></div>
+    <details><summary>Changer de mot de passe</summary>
+      <div class="field-row" id="password-change">
+        <input name="current" type="password" autocomplete="current-password" placeholder="Mot de passe actuel">
+        <input name="new" type="password" autocomplete="new-password" placeholder="Nouveau (10 caractères au moins)">
+        <button type="button" id="password-save">Changer</button>
+      </div>
+      <small class="muted">Tes autres appareils seront déconnectés.</small></details>
+    <details><summary class="err">Supprimer mon compte</summary>
+      <p style="font-size:13px">Supprime définitivement ton compte et <b>toutes</b> ses données : projets, documents
+        PDF, conversations, suivi, documents rédigés. Rien ne pourra être récupéré.</p>
+      <div class="field-row">
+        <input name="delete_password" type="password" autocomplete="current-password" placeholder="Ton mot de passe">
+        <button type="button" class="danger" id="account-delete">Supprimer définitivement</button>
+      </div></details>
+    <div class="dialog-actions"><button type="button" id="account-close">Fermer</button></div>
+  </form>
+</dialog>
+
+<dialog id="invite-dialog">
+  <form method="dialog" class="account-form">
+    <h1>Invitations</h1>
+    <p class="muted" style="margin:0;font-size:13px">Un code par personne, à usage unique, valable 14 jours.
+      Il n'est affiché qu'une fois : copie-le et envoie-le.</p>
+    <div class="field-row">
+      <input name="note" maxlength="200" placeholder="Pour qui ? (ex. : Cabinet Alami)">
+      <button type="button" class="primary" id="invite-create">Créer un code</button>
+    </div>
+    <div id="invite-new"></div>
+    <ul class="task-list" id="invite-list"></ul>
+    <div class="dialog-actions"><button type="button" id="invite-close">Fermer</button></div>
   </form>
 </dialog>
 
@@ -493,7 +576,11 @@ async function api(path, options = {}) {
   if (!response.ok) {
     // Le serveur renvoie toujours {"detail": "message lisible"} ; sinon, message générique.
     const detail = typeof body.detail === "string" ? body.detail : null;
-    throw new Error(detail || `Erreur inattendue du serveur (code ${response.status}).`);
+    const error = new Error(detail || `Erreur inattendue du serveur (code ${response.status}).`);
+    error.status = response.status;
+    // Session expirée ou absente : retour à l'écran de connexion (sauf pendant la connexion elle-même).
+    if (response.status === 401 && !path.startsWith("/api/auth/")) showLogin();
+    throw error;
   }
   return body;
 }
@@ -508,8 +595,9 @@ async function streamApi(path, json, onEvent) {
   } catch {
     throw new Error("Le serveur ne répond pas : vérifie qu'il est lancé (python -m plico serve).");
   }
-  if (!response.ok) {  // refus avant le début du flux (projet introuvable, clé manquante…)
+  if (!response.ok) {  // refus avant le début du flux (projet introuvable, quota, clé manquante…)
     const body = await response.json().catch(() => ({}));
+    if (response.status === 401) showLogin();
     throw new Error(typeof body.detail === "string" ? body.detail : `Erreur inattendue du serveur (code ${response.status}).`);
   }
   const reader = response.body.getReader(), decoder = new TextDecoder();
@@ -1801,17 +1889,149 @@ function renderSearch(r, open = true) {
     ${r.sources.map((s, i) => sourceCard(s, i + 1, false)).join("")}</details>`;
 }
 
-// --- Démarrage ---------------------------------------------------------------
-(async () => {
+// --- Comptes : connexion, inscription sur invitation, mon compte, invitations ---------
+let authMode = "login";
+
+async function showLogin() {
+  state.me = null;
+  $("#auth").hidden = false;
+  try { $("#auth-first").hidden = (await api("/api/auth/status")).has_users; } catch {}
+  $("#auth-form").elements.email.focus();
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  $("#auth").querySelectorAll("[data-auth]").forEach((b) => b.classList.toggle("on", b.dataset.auth === mode));
+  $("#auth").querySelectorAll(".signup-only").forEach((el) => { el.hidden = mode !== "signup"; });
+  const form = $("#auth-form");
+  form.elements.invitation.required = mode === "signup";
+  form.elements.password.autocomplete = mode === "signup" ? "new-password" : "current-password";
+  $("#auth-submit").textContent = mode === "signup" ? "Créer mon compte" : "Se connecter";
+  $("#auth-error").hidden = true;
+}
+$("#auth").querySelectorAll("[data-auth]").forEach((b) => b.addEventListener("click", () => setAuthMode(b.dataset.auth)));
+
+$("#auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const data = Object.fromEntries(new FormData(e.target));
+  const body = authMode === "signup" ? data : {email: data.email, password: data.password};
+  $("#auth-submit").disabled = true;
   try {
-    state.meta = await api("/api/meta");
-    await loadProjects();
+    await api(`/api/auth/${authMode}`, {method: "POST", json: body});
+    e.target.reset();
+    $("#auth").hidden = true;
+    await startApp();
   } catch (error) {
+    $("#auth-error").textContent = error.message;
+    $("#auth-error").hidden = false;
+  } finally { $("#auth-submit").disabled = false; }
+});
+
+function renderAccountBox() {
+  const me = state.me;
+  $("#account-box").innerHTML = me ? `<span class="who" title="${esc(me.email)}">${esc(me.email)}${me.is_admin ? " · admin" : ""}</span>
+    <button type="button" id="open-account">Mon compte</button>
+    ${me.is_admin ? `<button type="button" id="open-invites">Invitations</button>` : ""}
+    <button type="button" id="logout">Se déconnecter</button>` : "";
+  $("#open-account")?.addEventListener("click", openAccount);
+  $("#open-invites")?.addEventListener("click", openInvites);
+  $("#logout")?.addEventListener("click", async () => {
+    try { await api("/api/auth/logout", {method: "POST"}); } catch {}
+    location.hash = "";
+    showLogin();
+  });
+}
+
+async function openAccount() {
+  try { state.me = await api("/api/me"); } catch (error) { return showError(error.message); }
+  const me = state.me, L = me.limits;
+  const bar = (label, used, limit) => {
+    const share = Math.min(100, Math.round(100 * used / limit));
+    return `<div class="usage-row">${label} : <b>${used}</b> / ${limit}
+      <div class="progress ${used >= limit ? "full" : ""}"><span style="width:${share}%"></span></div></div>`;
+  };
+  $("#account-email").textContent = `${me.email} · compte créé le ${new Date(me.created_at).toLocaleDateString("fr-FR")}`;
+  $("#account-usage").innerHTML = L
+    ? `<h2>Utilisation · se renouvelle chaque jour à minuit</h2>
+       ${bar("Requêtes à l'IA aujourd'hui (questions, agent, fiches)", me.usage.ia, L.ia)}
+       ${bar("Pages importées aujourd'hui", me.usage.pages, L.pages)}
+       ${bar("Pages stockées au total", me.pages_total, L.pages_total)}`
+    : `<p class="muted" style="margin:0">Administrateur : pas de quota. ${me.pages_total} pages stockées.</p>`;
+  $("#account-dialog").showModal();
+}
+$("#account-close").addEventListener("click", () => $("#account-dialog").close());
+$("#password-save").addEventListener("click", async () => {
+  const form = $("#account-dialog form");
+  try {
+    await api("/api/me/password", {method: "POST", json: {current: form.elements.current.value, new: form.elements.new.value}});
+    form.elements.current.value = form.elements.new.value = "";
+    showNotice("Mot de passe changé. Tes autres appareils sont déconnectés.");
+  } catch (error) { showError(error.message); }
+});
+$("#account-delete").addEventListener("click", async () => {
+  const form = $("#account-dialog form");
+  if (!confirm("Supprimer définitivement ton compte et toutes ses données ? C'est irréversible.")) return;
+  try {
+    const result = await api("/api/me", {method: "DELETE", json: {password: form.elements.delete_password.value}});
+    $("#account-dialog").close();
+    location.hash = "";
+    showNotice(`Compte supprimé, avec ses ${result.projects} projet(s).`);
+    showLogin();
+  } catch (error) { showError(error.message); }
+});
+
+async function openInvites() {
+  $("#invite-new").innerHTML = "";
+  await renderInvites();
+  $("#invite-dialog").showModal();
+}
+async function renderInvites() {
+  let items;
+  try { items = await api("/api/admin/invitations"); } catch (error) { return showError(error.message); }
+  $("#invite-list").innerHTML = items.map((i) => `<li>
+      <span class="item-label">${esc(i.note || "Sans note")}
+        <span class="muted"> · créée le ${new Date(i.created_at).toLocaleDateString("fr-FR")}</span></span>
+      ${i.used_at ? `<span class="ok">✓ utilisée par ${esc(i.used_by_email || "un compte supprimé")}</span>`
+        : new Date(i.expires_at) < new Date() ? `<span class="muted">expirée</span>`
+        : `<span class="muted">valable jusqu'au ${new Date(i.expires_at).toLocaleDateString("fr-FR")}</span>
+           <button class="remove" data-revoke="${i.id}" title="Annuler ce code" aria-label="Annuler">✕</button>`}</li>`).join("")
+    || `<li class="muted">Aucune invitation pour l'instant.</li>`;
+}
+$("#invite-create").addEventListener("click", async () => {
+  const note = $("#invite-dialog form").elements.note;
+  try {
+    const created = await api("/api/admin/invitations", {method: "POST", json: {note: note.value}});
+    note.value = "";
+    $("#invite-new").innerHTML = `<div class="invite-code"><span>${esc(created.code)}</span>
+      <button type="button" id="invite-copy">Copier</button></div>`;
+    $("#invite-copy").onclick = () => navigator.clipboard?.writeText(created.code).then(() => showNotice("Code copié."));
+    renderInvites();
+  } catch (error) { showError(error.message); }
+});
+$("#invite-list").addEventListener("click", async (e) => {
+  const id = e.target.dataset?.revoke;
+  if (!id || !confirm("Annuler ce code d'invitation ?")) return;
+  try { await api(`/api/admin/invitations/${id}`, {method: "DELETE"}); } catch (error) { showError(error.message); }
+  renderInvites();
+});
+$("#invite-close").addEventListener("click", () => $("#invite-dialog").close());
+
+// --- Démarrage ---------------------------------------------------------------
+async function startApp() {
+  try {
+    state.meta = state.meta || await api("/api/meta");
+    state.me = await api("/api/me");
+  } catch (error) {
+    if (error.status === 401) return;  // l'écran de connexion est déjà affiché
     $("#main").innerHTML = `<div class="error-box">Impossible de joindre le serveur : ${esc(error.message)}</div>`;
     return;
   }
+  renderAccountBox();
+  state.project = null; state.proposals = {};
+  try { await loadProjects(); } catch (error) { return showError(error.message); }
   render();
-})();
+}
+startApp();
 </script>
 </body>
 </html>

@@ -301,7 +301,7 @@ class ProjectToolbox:
         self.search_limit = search_limit
         self.documents = store.list_documents(connection, project_id)
         self.project = store.get_project(connection, project_id) or {}
-        self.profile = actions.get_profile(connection)  # « Mon entreprise »
+        self.profile = actions.get_profile(connection, self.project.get("owner_id"))  # « Mon entreprise »
         self.proposals: list[dict] = []  # propositions créées pendant cette réponse
         if self.project.get("role") not in GO_NO_GO_ROLES:
             self.tools = [tool for tool in TOOLS if tool.name != "proposer_go_no_go"]

@@ -114,8 +114,9 @@ needs_db = pytest.mark.skipif("TEST_DATABASE_URL" not in os.environ, reason="Pos
 def fresh_db():
     """Base de test vide, au schéma courant. Supprime TOUTES les tables de TEST_DATABASE_URL."""
     connection = connect(os.environ["TEST_DATABASE_URL"])
-    connection.execute("DROP TABLE IF EXISTS company_profile, drafts, tasks, proposals, index_info, fiches, messages, conversations, "
-                       "chunks, documents, projects, schema_migrations")
+    connection.execute("DROP TABLE IF EXISTS usage_events, profiles, invitations, sessions, company_profile, "
+                       "drafts, tasks, proposals, index_info, fiches, messages, conversations, chunks, documents, "
+                       "projects, users, schema_migrations CASCADE")
     connection.commit()
     init_schema(connection, DIM)
     return connection
@@ -156,8 +157,9 @@ def test_hybrid_search_reingest_and_project_isolation(sample_pdf):
 @needs_db
 def test_migration_moves_old_documents_into_a_project():
     with connect(os.environ["TEST_DATABASE_URL"]) as connection:
-        connection.execute("DROP TABLE IF EXISTS company_profile, drafts, tasks, proposals, index_info, fiches, messages, conversations, "
-                       "chunks, documents, projects, schema_migrations")
+        connection.execute("DROP TABLE IF EXISTS usage_events, profiles, invitations, sessions, company_profile, "
+                       "drafts, tasks, proposals, index_info, fiches, messages, conversations, chunks, documents, "
+                       "projects, users, schema_migrations CASCADE")
         # Schéma d'avant les projets, avec un document déjà indexé.
         connection.execute(_migration_1(DIM))
         connection.execute(
@@ -165,7 +167,7 @@ def test_migration_moves_old_documents_into_a_project():
         )
         connection.commit()
 
-        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5, 6, 7, 8]
+        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5, 6, 7, 8, 9]
         projects = list_projects(connection)
         assert [p["name"] for p in projects] == ["Documents importés"]
         assert projects[0]["document_count"] == 1
@@ -238,13 +240,25 @@ def web_client(tmp_path, generator=None, with_fakes=True):
     from plico.config import Settings
     from plico.web import create_app
 
-    fresh_db().close()
+    with fresh_db() as connection:  # un compte de test, connecté : toutes les routes l'exigent
+        create_user(connection, TEST_EMAIL, TEST_PASSWORD)
     settings = Settings(os.environ["TEST_DATABASE_URL"], llm_model="fake", llm_api_key="",
                         embedding_model="gemini-embedding-001", embedding_dim=DIM)
     pdf_dir = tmp_path / "pdfs"
-    if not with_fakes:
-        return TestClient(create_app(settings, pdf_dir=pdf_dir)), pdf_dir
-    return TestClient(create_app(settings, HashEmbedder(), generator, pdf_dir)), pdf_dir
+    app = create_app(settings, pdf_dir=pdf_dir) if not with_fakes else create_app(
+        settings, HashEmbedder(), generator, pdf_dir)
+    client = TestClient(app)
+    assert client.post("/api/auth/login", json={"email": TEST_EMAIL, "password": TEST_PASSWORD}).status_code == 200
+    return client, pdf_dir
+
+
+TEST_EMAIL, TEST_PASSWORD = "test@plico.local", "mot-de-passe-de-test"
+
+
+def create_user(connection, email, password, is_admin=False):
+    from plico.accounts import create_user as create
+
+    return create(connection, email, password, is_admin)
 
 
 @needs_db
@@ -608,9 +622,13 @@ def test_web_turns_every_error_into_a_readable_message(sample_pdf, tmp_path, mon
     def client_with(generator, database_url=os.environ["TEST_DATABASE_URL"]):
         settings = Settings(database_url, embedding_dim=DIM)
         app = web.create_app(settings, HashEmbedder(), generator, tmp_path / "pdfs")
-        return TestClient(app, raise_server_exceptions=False)
+        client = TestClient(app, raise_server_exceptions=False)
+        if database_url == os.environ["TEST_DATABASE_URL"]:  # base arrêtée : pas de connexion possible
+            client.post("/api/auth/login", json={"email": TEST_EMAIL, "password": TEST_PASSWORD})
+        return client
 
-    fresh_db().close()
+    with fresh_db() as connection:
+        create_user(connection, TEST_EMAIL, TEST_PASSWORD)
     quota = client_with(FailingGenerator(QuotaError("q", "test", retry_after=20)))
     pid = quota.post("/api/projects", json={"name": "Erreurs"}).json()["id"]
     with sample_pdf.open("rb") as f:

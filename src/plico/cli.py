@@ -1,8 +1,10 @@
 import argparse
+import getpass
 import logging
 from pathlib import Path
 from types import SimpleNamespace
 
+from plico import accounts
 from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import answer_question
 from plico.config import load_settings
@@ -115,6 +117,11 @@ def run() -> None:
     parser = argparse.ArgumentParser(prog="plico")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-db", help="Crée ou met à jour les tables")
+    admin = commands.add_parser("create-admin", help="Crée un compte administrateur (le premier reprend les projets existants)")
+    admin.add_argument("email")
+    invite = commands.add_parser("invite", help="Crée un code d'invitation (inscription sur invitation)")
+    invite.add_argument("--note", default="", help="Pour qui : « Cabinet X »")
+    invite.add_argument("--days", type=int, default=accounts.INVITATION_DAYS, help="Durée de validité")
     commands.add_parser("projects", help="Liste les projets")
     new_project = commands.add_parser("project-create", help="Crée un projet")
     new_project.add_argument("name")
@@ -122,6 +129,7 @@ def run() -> None:
     new_project.add_argument("--market", choices=["public", "prive"], help="Type de marché")
     new_project.add_argument("--reference")
     new_project.add_argument("--organization", help="Maître d'ouvrage")
+    new_project.add_argument("--owner", help="E-mail du compte propriétaire (par défaut : le premier administrateur)")
     ingest = commands.add_parser("ingest", help="Indexe des PDF ou un dossier dans un projet")
     ingest.add_argument("paths", nargs="+")
     ingest.add_argument("--project", type=int, required=True, help="Identifiant du projet")
@@ -180,15 +188,35 @@ def run() -> None:
             applied = init_schema(connection, settings.embedding_dim)
             print(f"Migrations appliquées : {applied}" if applied else "Base déjà à jour.")
             return
+        if args.command == "create-admin":
+            password = getpass.getpass("Mot de passe (10 caractères au moins) : ")
+            if password != getpass.getpass("Encore une fois : "):
+                raise AppError("Les deux mots de passe sont différents.")
+            first = accounts.count_users(connection) == 0
+            user = accounts.create_user(connection, args.email, password, is_admin=True)
+            print(f"Administrateur créé : {user['email']}")
+            if first:  # les projets d'avant les comptes reviennent au premier administrateur
+                print(f"{accounts.claim_orphans(connection, user['id'])} projet(s) existant(s) rattaché(s) à ce compte.")
+            return
+        if args.command == "invite":
+            code, invitation = accounts.create_invitation(connection, None, args.note, args.days)
+            print(f"Code d'invitation : {code}")
+            print(f"Valable jusqu'au {invitation['expires_at']:%d/%m/%Y}, une seule fois. Il ne sera plus affiché.")
+            return
         if args.command == "projects":
             for p in list_projects(connection):
                 print(f"{p['id']:>4}  {p['name']}  [{p['role']}, {p['status']}]  "
                       f"{p['document_count']} document(s)")
             return
         if args.command == "project-create":
+            owner = accounts.find_user(connection, args.owner) if args.owner else connection.execute(
+                "SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1").fetchone()
+            if args.owner and owner is None:
+                raise AppError(f"Aucun compte pour {args.owner}.")
             project = create_project(
                 connection, name=args.name, role=args.role, market_type=args.market,
                 reference=args.reference, organization=args.organization,
+                owner_id=(owner["id"] if isinstance(owner, dict) else owner[0]) if owner else None,
             )
             print(f"Projet {project['id']} créé : {project['name']}")
             return
