@@ -9,11 +9,11 @@ import psycopg
 from google import genai
 from google.genai import types
 
-from ao_rag.embeddings import Embedder
-from ao_rag.errors import ServiceUnavailable
-from ao_rag.retrieve import SearchResult, hybrid_search
-from ao_rag.retry import TEMPORARY_ERRORS, is_temporary, with_retry
-from ao_rag.verify import Check, verify_answer
+from plico.embeddings import Embedder
+from plico.errors import ServiceUnavailable
+from plico.retrieve import SearchResult, hybrid_search
+from plico.retry import TEMPORARY_ERRORS, is_temporary, with_retry
+from plico.verify import Check, verify_answer
 
 log = logging.getLogger(__name__)
 # Une réponse prend normalement quelques secondes ; au-delà, Gemini est surchargé.

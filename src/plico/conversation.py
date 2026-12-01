@@ -15,9 +15,9 @@ import re
 
 import psycopg
 
-from ao_rag.answer import CITATION_RE, Answer, Generator, answer_question
-from ao_rag.embeddings import Embedder
-from ao_rag.errors import ServiceUnavailable
+from plico.answer import CITATION_RE, Answer, Generator, answer_question
+from plico.embeddings import Embedder
+from plico.errors import ServiceUnavailable
 
 log = logging.getLogger(__name__)
 

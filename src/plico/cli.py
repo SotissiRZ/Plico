@@ -2,15 +2,15 @@ import argparse
 import logging
 from pathlib import Path
 
-from ao_rag.answer import GeminiGenerator, answer_question
-from ao_rag.config import load_settings
-from ao_rag.conversation import HISTORY_TURNS, answer_in_conversation
-from ao_rag.db import ROLES, connect, create_project, get_project, init_schema, list_projects
-from ao_rag.embeddings import GeminiEmbedder
-from ao_rag.errors import AppError, explain
-from ao_rag.ingest import ingest_pdf
-from ao_rag.retrieve import hybrid_search
-from ao_rag.verify import STATUS_LABELS
+from plico.answer import GeminiGenerator, answer_question
+from plico.config import load_settings
+from plico.conversation import HISTORY_TURNS, answer_in_conversation
+from plico.db import ROLES, connect, create_project, get_project, init_schema, list_projects
+from plico.embeddings import GeminiEmbedder
+from plico.errors import AppError, explain
+from plico.ingest import ingest_pdf
+from plico.retrieve import hybrid_search
+from plico.verify import STATUS_LABELS
 
 
 def pdf_paths(inputs: list[str]) -> list[Path]:
@@ -80,7 +80,7 @@ def main() -> None:
 
 
 def run() -> None:
-    parser = argparse.ArgumentParser(prog="ao_rag")
+    parser = argparse.ArgumentParser(prog="plico")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init-db", help="Crée ou met à jour les tables")
     commands.add_parser("projects", help="Liste les projets")
@@ -114,7 +114,7 @@ def run() -> None:
     if args.command == "serve":
         import uvicorn
 
-        from ao_rag.web import create_app
+        from plico.web import create_app
 
         logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
         print(f"Interface : http://127.0.0.1:{args.port}")

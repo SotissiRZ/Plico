@@ -7,12 +7,12 @@ import pymupdf
 import pytesseract
 import pytest
 
-from ao_rag.chunking import MAX_CHARS, chunk_pages
-from ao_rag.db import _migration_1, connect, create_project, init_schema, list_projects
-from ao_rag.embeddings import normalize
-from ao_rag.ingest import ingest_pdf
-from ao_rag.pdf import Page, read_pdf
-from ao_rag.retrieve import hybrid_search
+from plico.chunking import MAX_CHARS, chunk_pages
+from plico.db import _migration_1, connect, create_project, init_schema, list_projects
+from plico.embeddings import normalize
+from plico.ingest import ingest_pdf
+from plico.pdf import Page, read_pdf
+from plico.retrieve import hybrid_search
 
 DIM = 256
 
@@ -166,8 +166,8 @@ def test_migration_moves_old_documents_into_a_project():
 
 # --- Génération de réponse ---------------------------------------------------
 
-from ao_rag.answer import NOT_FOUND, answer_question, build_prompt, cited_numbers
-from ao_rag.retrieve import SearchResult
+from plico.answer import NOT_FOUND, answer_question, build_prompt, cited_numbers
+from plico.retrieve import SearchResult
 
 
 class FakeGenerator:
@@ -227,8 +227,8 @@ def test_answer_question_end_to_end(sample_pdf):
 def web_client(tmp_path, generator=None, with_fakes=True):
     from fastapi.testclient import TestClient
 
-    from ao_rag.config import Settings
-    from ao_rag.web import create_app
+    from plico.config import Settings
+    from plico.web import create_app
 
     fresh_db().close()
     settings = Settings(os.environ["TEST_DATABASE_URL"], "", "fake", DIM, "fake")
@@ -272,7 +272,7 @@ def test_web_projects_crud_and_validation(tmp_path):
 def test_web_upload_ask_and_delete_inside_a_project(sample_pdf, tmp_path):
     generator = FakeGenerator("La caution provisoire est de 25 000 dirhams [1].")
     client, pdf_dir = web_client(tmp_path, generator)
-    assert "Assistant" in client.get("/").text
+    assert "Plico" in client.get("/").text
 
     pid = client.post("/api/projects", json={"name": "Maintenance"}).json()["id"]
     other = client.post("/api/projects", json={"name": "Vide"}).json()["id"]
@@ -322,7 +322,7 @@ def test_web_upload_ask_and_delete_inside_a_project(sample_pdf, tmp_path):
 @needs_db
 def test_web_without_api_key_reports_clear_error(tmp_path):
     client, _ = web_client(tmp_path, with_fakes=False)
-    assert "Assistant" in client.get("/").text  # la page s'ouvre même sans clé
+    assert "Plico" in client.get("/").text  # la page s'ouvre même sans clé
     pid = client.post("/api/projects", json={"name": "P"}).json()["id"]
     response = client.post(f"/api/projects/{pid}/search", json={"query": "caution"})
     assert response.status_code == 400
@@ -332,7 +332,7 @@ def test_web_without_api_key_reports_clear_error(tmp_path):
 def _fake_generator(behaviour, calls):
     from types import SimpleNamespace
 
-    from ao_rag.answer import GeminiGenerator
+    from plico.answer import GeminiGenerator
 
     def generate_content(model, contents, config):
         calls.append(model)
@@ -349,7 +349,7 @@ def _fake_generator(behaviour, calls):
 def test_generator_falls_back_and_skips_overloaded_primary(monkeypatch):
     from google.genai import errors
 
-    from ao_rag import retry
+    from plico import retry
 
     monkeypatch.setattr(retry.time, "sleep", lambda _seconds: None)
     calls = []
@@ -364,8 +364,8 @@ def test_generator_falls_back_and_skips_overloaded_primary(monkeypatch):
 
 
 def test_generator_reports_unavailable_when_all_models_time_out(monkeypatch):
-    from ao_rag import retry
-    from ao_rag.answer import GenerationUnavailable
+    from plico import retry
+    from plico.answer import GenerationUnavailable
 
     monkeypatch.setattr(retry.time, "sleep", lambda _seconds: None)
     # Le type exact levé par le SDK installé (httpx2 pour google-genai 3.x).
@@ -388,7 +388,7 @@ VERIFY_SOURCES = [
 
 
 def _statuses(answer):
-    from ao_rag.verify import verify_answer
+    from plico.verify import verify_answer
 
     return [(c.text, c.status) for c in verify_answer(answer, VERIFY_SOURCES)]
 
@@ -424,8 +424,8 @@ import psycopg
 import pytesseract
 from google.genai import errors as genai_errors
 
-from ao_rag import pdf as pdf_module
-from ao_rag.errors import InvalidDocument, ServiceUnavailable, explain
+from plico import pdf as pdf_module
+from plico.errors import InvalidDocument, ServiceUnavailable, explain
 
 
 def _image_page(document, text):
@@ -502,8 +502,8 @@ class FailingGenerator:
 def test_web_turns_every_error_into_a_readable_message(sample_pdf, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
-    from ao_rag import web
-    from ao_rag.config import Settings
+    from plico import web
+    from plico.config import Settings
 
     def client_with(generator, database_url=os.environ["TEST_DATABASE_URL"]):
         settings = Settings(database_url, "", "fake", DIM, "fake")
@@ -545,8 +545,8 @@ def test_web_turns_every_error_into_a_readable_message(sample_pdf, tmp_path, mon
 
 # --- Conversation ------------------------------------------------------------------
 
-from ao_rag.answer import GenerationUnavailable
-from ao_rag.conversation import CONDENSE_INSTRUCTION, condense_question, history_from_messages
+from plico.answer import GenerationUnavailable
+from plico.conversation import CONDENSE_INSTRUCTION, condense_question, history_from_messages
 
 
 class ChatGenerator:

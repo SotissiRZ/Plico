@@ -1,6 +1,6 @@
-# Assistant d'analyse d'appels d'offres
+# Plico
 
-Assistant pour analyser des appels d'offres, côté soumissionnaire comme côté acheteur. Chaque appel d'offres est un **projet** qui regroupe ses documents ; les réponses citent le document et la page d'origine, et leurs chiffres sont vérifiés.
+**Vos appels d'offres, sourcés et suivis.** Plico analyse les dossiers d'appels d'offres, côté soumissionnaire comme côté acheteur. Chaque appel d'offres est un **projet** qui regroupe ses documents ; les réponses citent le document et la page d'origine, et leurs chiffres sont vérifiés.
 
 ## Déjà en place
 
@@ -38,7 +38,7 @@ pip install -r requirements.txt
 cp .env.example .env             # puis ajoute GEMINI_API_KEY dans .env
 docker compose up -d
 export PYTHONPATH=src            # Windows PowerShell : $env:PYTHONPATH="src"
-python -m ao_rag init-db
+python -m plico init-db
 ```
 
 ## Utilisation
@@ -46,29 +46,29 @@ python -m ao_rag init-db
 ### Interface web
 
 ```bash
-python -m ao_rag serve
+python -m plico serve
 ```
 
 Ouvre http://127.0.0.1:8000 : crée un projet, glisse les PDF du dossier dans l'onglet Documents (50 Mo maximum par fichier), puis pose tes questions dans l'onglet Questions. Tu peux enchaîner les questions : l'assistant garde le fil, affiche la question telle qu'il l'a comprise, et les conversations précédentes restent accessibles dans la liste en haut. Les pastilles [n] renvoient vers le passage cité, et « Ouvrir à la page » ouvre le PDF à la bonne page. Le mode « Passages seuls » affiche la recherche brute, sans appel au modèle de génération. L'en-tête du projet reste fixe ; seule la conversation défile. Les sources de chaque réponse sont repliées (« Sources : … ») et le ✓ indique que tous les chiffres et dates ont été retrouvés dans la source citée. La suppression d'un projet se fait depuis « Modifier ».
 
-Sur téléphone, les projets s'ouvrent avec le bouton ☰, et les options de question avec ⚙. Pour essayer depuis un téléphone sur le même Wi-Fi : `python -m ao_rag serve --host 0.0.0.0`, puis ouvre `http://<adresse-IP-du-PC>:8000`. Il n'y a pas encore de comptes : n'utilise cette option que sur un réseau de confiance.
+Sur téléphone, les projets s'ouvrent avec le bouton ☰, et les options de question avec ⚙. Pour essayer depuis un téléphone sur le même Wi-Fi : `python -m plico serve --host 0.0.0.0`, puis ouvre `http://<adresse-IP-du-PC>:8000`. Il n'y a pas encore de comptes : n'utilise cette option que sur un réseau de confiance.
 
 ### Ligne de commande
 
 ```bash
-python -m ao_rag project-create "Maintenance informatique" --reference "AO 12/2026"
-python -m ao_rag projects                                   # liste, avec les identifiants
-python -m ao_rag ingest chemin/vers/pdfs --project 1
-python -m ao_rag search "Quel est le montant de la caution provisoire ?" --project 1
-python -m ao_rag ask "Quel est le montant de la caution provisoire ?" --project 1
-python -m ao_rag chat --project 1                           # conversation dans le terminal
+python -m plico project-create "Maintenance informatique" --reference "AO 12/2026"
+python -m plico projects                                   # liste, avec les identifiants
+python -m plico ingest chemin/vers/pdfs --project 1
+python -m plico search "Quel est le montant de la caution provisoire ?" --project 1
+python -m plico ask "Quel est le montant de la caution provisoire ?" --project 1
+python -m plico chat --project 1                           # conversation dans le terminal
 ```
 
 `ask` affiche la réponse, les sources citées et la vérification des chiffres. Options : `-k` (nombre de passages envoyés au modèle, 8 par défaut), `--project` et `--document-id` pour limiter la recherche.
 
 ### Mise à jour de la base
 
-`python -m ao_rag init-db` applique les migrations qui manquent (table `schema_migrations`) ; à relancer après chaque mise à jour du code. Les documents indexés avant l'arrivée des projets sont rangés dans un projet « Documents importés ».
+`python -m plico init-db` applique les migrations qui manquent (table `schema_migrations`) ; à relancer après chaque mise à jour du code. Les documents indexés avant l'arrivée des projets sont rangés dans un projet « Documents importés ».
 
 ## Tests
 
@@ -87,7 +87,7 @@ Ces tests n'appellent pas Gemini : ils utilisent de faux modèles locaux. Ils su
 
 ## Gestion des erreurs
 
-Toutes les erreurs passent par `ao_rag/errors.py`, qui les traduit en un message clair, le même dans l'interface et en ligne de commande :
+Toutes les erreurs passent par `plico/errors.py`, qui les traduit en un message clair, le même dans l'interface et en ligne de commande :
 
 | Situation | Code HTTP | Ce que voit l'utilisateur |
 | --- | --- | --- |

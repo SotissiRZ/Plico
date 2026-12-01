@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Assistant appels d'offres</title>
+<title>Plico — appels d'offres</title>
 <style>
   :root {
     --bg: #f5f6f8; --panel: #fff; --text: #1d2330; --muted: #677085; --line: #e3e6ec;
@@ -256,7 +256,7 @@
 <div class="backdrop" id="backdrop"></div>
 <div class="app">
   <aside class="sidebar">
-    <div class="brand">Assistant appels d'offres<small>Analyse de dossiers, réponses sourcées</small></div>
+    <div class="brand">Plico<small>Vos appels d'offres, sourcés et suivis</small></div>
     <button class="primary" id="new-project">+ Nouveau projet</button>
     <input id="filter" type="search" placeholder="Filtrer les projets…" aria-label="Filtrer les projets">
     <ul class="project-list" id="projects"><li class="muted">Chargement…</li></ul>
@@ -298,7 +298,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
 
 // Menu des projets sur mobile : bouton ☰, fermé par le fond sombre ou en changeant de page.
 const menuButton = () => `<button class="menu-btn" type="button" aria-label="Projets" title="Projets">☰</button>`;
-const mobileTop = () => `<div class="mobile-top">${menuButton()}<b>Assistant appels d'offres</b></div>`;
+const mobileTop = () => `<div class="mobile-top">${menuButton()}<b>Plico</b></div>`;
 document.addEventListener("click", (e) => {
   if (e.target.closest(".menu-btn")) document.body.classList.toggle("drawer-open");
   else if (e.target.id === "backdrop" || e.target.closest(".project-item")) document.body.classList.remove("drawer-open");
@@ -339,7 +339,7 @@ async function api(path, options = {}) {
   try {
     response = await fetch(path, options);
   } catch {  // le serveur est arrêté ou la connexion est coupée
-    throw new Error("Le serveur ne répond pas : vérifie qu'il est lancé (python -m ao_rag serve).");
+    throw new Error("Le serveur ne répond pas : vérifie qu'il est lancé (python -m plico serve).");
   }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {

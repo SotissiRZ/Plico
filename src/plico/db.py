@@ -8,7 +8,7 @@ from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from ao_rag.chunking import Chunk
+from plico.chunking import Chunk
 
 # Un projet = un appel d'offres, vu du côté de celui qui y répond ou de celui qui le publie.
 ROLES = {

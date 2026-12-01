@@ -5,7 +5,7 @@ from typing import Protocol
 from google import genai
 from google.genai import types
 
-from ao_rag.retry import with_retry
+from plico.retry import with_retry
 
 BATCH_SIZE = 50
 

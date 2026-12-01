@@ -2,7 +2,7 @@
 import re
 from dataclasses import dataclass
 
-from ao_rag.pdf import Page
+from plico.pdf import Page
 
 MAX_CHARS = 1200
 OVERLAP_CHARS = 150

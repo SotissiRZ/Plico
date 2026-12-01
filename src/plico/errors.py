@@ -7,7 +7,7 @@ l'interface web comme pour la ligne de commande.
 import psycopg
 from google.genai import errors as genai_errors
 
-from ao_rag.retry import NETWORK_ERRORS, TIMEOUT_ERRORS
+from plico.retry import NETWORK_ERRORS, TIMEOUT_ERRORS
 
 
 class AppError(Exception):

@@ -7,7 +7,7 @@ import pymupdf
 import pytesseract
 from PIL import Image
 
-from ao_rag.errors import InvalidDocument
+from plico.errors import InvalidDocument
 
 log = logging.getLogger(__name__)
 

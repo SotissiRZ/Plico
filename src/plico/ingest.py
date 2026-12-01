@@ -2,11 +2,11 @@ from pathlib import Path
 
 import psycopg
 
-from ao_rag.chunking import Chunk, chunk_pages
-from ao_rag.db import file_sha256, store_document, touch_project
-from ao_rag.embeddings import Embedder
-from ao_rag.errors import InvalidDocument
-from ao_rag.pdf import read_pdf
+from plico.chunking import Chunk, chunk_pages
+from plico.db import file_sha256, store_document, touch_project
+from plico.embeddings import Embedder
+from plico.errors import InvalidDocument
+from plico.pdf import read_pdf
 
 
 def embedding_text(filename: str, chunk: Chunk) -> str:

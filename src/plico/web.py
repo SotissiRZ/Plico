@@ -16,15 +16,15 @@ from fastapi.responses import FileResponse, JSONResponse
 from google.genai import errors as genai_errors
 from pydantic import BaseModel, Field
 
-from ao_rag import db as store
-from ao_rag.answer import Generator, GeminiGenerator
-from ao_rag.conversation import answer_in_conversation, history_from_messages
-from ao_rag.config import Settings, load_settings
-from ao_rag.embeddings import Embedder, GeminiEmbedder
-from ao_rag.errors import AppError, explain
-from ao_rag.ingest import ingest_pdf
-from ao_rag.retrieve import hybrid_search
-from ao_rag.retry import NETWORK_ERRORS
+from plico import db as store
+from plico.answer import Generator, GeminiGenerator
+from plico.conversation import answer_in_conversation, history_from_messages
+from plico.config import Settings, load_settings
+from plico.embeddings import Embedder, GeminiEmbedder
+from plico.errors import AppError, explain
+from plico.ingest import ingest_pdf
+from plico.retrieve import hybrid_search
+from plico.retry import NETWORK_ERRORS
 
 log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -97,7 +97,7 @@ def create_app(
     """Les paramètres permettent aux tests d'injecter de faux modèles et une autre base."""
     settings = settings or load_settings()
     pdf_dir.mkdir(parents=True, exist_ok=True)
-    app = FastAPI(title="Assistant appels d'offres")
+    app = FastAPI(title="Plico")
     models: dict[str, object] = {"embedder": embedder, "generator": generator}
 
     def db() -> Iterator[psycopg.Connection]:
