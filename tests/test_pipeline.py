@@ -765,3 +765,31 @@ def test_fiche_labels_follow_market_type():
     text = fiche_as_text(fiche)  # type déduit de la fiche ; champs absents = « — »
     assert "Client : Atlas SARL [1]" in text and "Budget : —" in text
     assert "Maître d'ouvrage : Atlas SARL" in fiche_as_text(fiche, "public")
+
+
+def test_retry_waits_the_delay_requested_by_the_server(monkeypatch):
+    from plico import retry
+
+    def quota(delay):
+        return genai_errors.ClientError(429, {"error": {"code": 429, "message": "quota", "details": [
+            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}]}})
+
+    slept = []
+    monkeypatch.setattr(retry.time, "sleep", slept.append)
+    attempts = iter([quota("59s"), "ok"])
+
+    def call():
+        outcome = next(attempts)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    assert retry.with_retry(call) == "ok"
+    assert slept == [60.0]  # quota par minute : on attend le délai indiqué (+1 s)
+
+    def daily():
+        raise quota("25724s")  # quota de la journée : inutile d'attendre 7 heures
+
+    with pytest.raises(genai_errors.ClientError):
+        retry.with_retry(daily)
+    assert slept == [60.0]

@@ -88,6 +88,10 @@ TEST_DATABASE_URL=postgresql://ao:ao@localhost:5433/ao_test pytest
 
 Ces tests n'appellent pas Gemini : ils utilisent de faux modèles locaux. Ils suppriment les tables de cette base : utilise une base dédiée aux tests. Le test d'OCR est ignoré si Tesseract n'est pas installé.
 
+## Taille des documents
+
+Testé sur un cahier des charges de 50 pages (189 morceaux) : les questions retrouvent l'information à la bonne page, même en page 49, en 1 à 3 s ; la fiche lit les 48 passages les plus pertinents (34 pages sur 50 dans ce test) et a retrouvé toutes les informations clés. Avec le quota gratuit de Gemini (100 morceaux d'embeddings par minute), l'import d'un tel document prend environ une minute. Limite : 50 Mo par fichier. Dans un très gros dossier, « Non trouvé » dans la fiche ne prouve pas l'absence : une question ciblée reste le moyen de vérifier.
+
 ## Gestion des erreurs
 
 Toutes les erreurs passent par `plico/errors.py`, qui les traduit en un message clair, le même dans l'interface et en ligne de commande :
@@ -102,7 +106,7 @@ Toutes les erreurs passent par `plico/errors.py`, qui les traduit en un message 
 | Base de données arrêtée (abandon après 5 s) | 503 | `docker compose up -d` |
 | Bug | 500 | Message générique avec une référence ; la trace complète est dans le journal du serveur |
 
-Les appels à Gemini sont relancés automatiquement sur les erreurs temporaires. Les embeddings sont calculés avant toute écriture : un envoi qui échoue ne laisse rien à moitié enregistré.
+Les appels à Gemini sont relancés automatiquement sur les erreurs temporaires. Quand Google indique combien attendre (quota par minute, « retry in 59s »), Plico respecte ce délai, jusqu'à 90 s ; au-delà, c'est le quota de la journée qui est épuisé, et attendre ne servirait à rien. Les embeddings sont calculés avant toute écriture : un envoi qui échoue ne laisse rien à moitié enregistré.
 
 ## Choix techniques
 

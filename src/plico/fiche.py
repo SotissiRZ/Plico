@@ -95,6 +95,8 @@ class Fiche(BaseModel):
     garanties: Valeur | None = Field(
         default=None,
         description="Garanties exigées : caution définitive, retenue de garantie, garantie du matériel, SAV")
+    penalites: Valeur | None = Field(
+        default=None, description="Pénalités de retard ou d'inexécution : taux, base de calcul, plafond")
     visite_lieux: Valeur | None = Field(default=None, description="Visite des lieux ou réunion d'information")
     lots: list[Lot] = Field(
         default_factory=list, description="Lots du marché ou lignes de la demande ; vide s'il n'y en a pas")
@@ -128,6 +130,7 @@ FIELDS = {
     "conditions_paiement": ("Conditions de paiement", "Conditions de paiement",
                             "modalités conditions de paiement acompte règlement"),
     "garanties": ("Garanties", "Garanties", "caution définitive retenue de garantie garantie service après-vente"),
+    "penalites": ("Pénalités de retard", "Pénalités de retard", "pénalités de retard par jour plafond"),
     "visite_lieux": ("Visite des lieux", "Visite des lieux", "visite des lieux réunion"),
     "lots": ("Lots", "Prestations demandées", "lots articles quantités bordereau des prix"),
     "pieces_exigees": ("Pièces à fournir", "Éléments à fournir",
