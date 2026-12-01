@@ -114,14 +114,14 @@ def test_sign_up_needs_a_valid_unused_invitation(tmp_path):
     assert code.startswith("PLICO-") and len(code) == 20
 
     visitor = client_class(app)
-    signup = {"email": "Nouvelle@Plico.local", "password": "mot-de-passe-solide"}
+    signup = {"email": "Nouvelle@Plico.local", "password": "mot-de-passe-solide", "accept_terms": True}
     assert visitor.post("/api/auth/signup", json={**signup, "invitation": "PLICO-FAUX-FAUX-FAUX"}).status_code == 403
     assert visitor.post("/api/auth/signup", json={**signup, "invitation": expired_code}).status_code == 403
     assert visitor.post("/api/auth/signup", json={**signup, "password": "court", "invitation": code}).status_code == 422
     response = visitor.post("/api/auth/signup", json={**signup, "invitation": code.lower()})
     assert response.status_code == 201 and response.json()["email"] == "nouvelle@plico.local"
     assert visitor.get("/api/me").json()["is_admin"] is False  # connecté dès l'inscription
-    again = client_class(app).post("/api/auth/signup", json={"email": "autre@plico.local",
+    again = client_class(app).post("/api/auth/signup", json={"email": "autre@plico.local", "accept_terms": True,
                                                             "password": "mot-de-passe-solide", "invitation": code})
     assert again.status_code == 403  # un code ne sert qu'une fois
 

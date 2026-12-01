@@ -7,7 +7,9 @@
 - **Dossier de réponse** : « Mes pièces » (documents permanents avec leurs dates), rapprochement de chaque pièce exigée avec un ou plusieurs documents (suggéré par l'IA, confirmé par l'utilisateur), validité vérifiée à la date limite, « prêt à déposer », export ZIP avec bordereau, dépôt déclaré par l'utilisateur
 - **Veille des appels d'offres** : chaque matin, collecte des avis en ligne (Banque mondiale pour le Maroc et l'Afrique francophone ; Quotidien des marchés publics du Burkina Faso, lu par le modèle et vérifié page par page ; alertes e-mail des portails, reçues sur une adresse propre à chaque compte ou collées), puis tri selon « Mon entreprise » : note sur 100, raisons et points bloquants ; e-mail du matin avec les meilleurs avis ; « Créer le projet » depuis un avis (avis importé, fiche lancée, premières tâches)
 - **Prêt pour la production** : traitements longs (import, OCR, fiche) en arrière-plan par un worker, rappels d'échéances par e-mail, clé d'IA personnelle chiffrée (sans quota), image Docker, HTTPS automatique (Caddy), sauvegardes quotidiennes
-- **Comptes** : inscription sur invitation (bêta fermée), connexion par e-mail et mot de passe ; chaque utilisateur ne voit que ses projets et leurs données ; quotas par jour ; mot de passe oublié (lien par e-mail) ; suppression du compte et de toutes ses données
+- **Comptes** : inscription sur invitation (bêta fermée) avec acceptation des conditions, connexion par e-mail et mot de passe ; chaque utilisateur ne voit que ses projets et leurs données ; quotas par jour ; mot de passe oublié (lien par e-mail) ; appareils connectés (déconnecter l'un ou tous) ; export de toutes ses données (ZIP) ; suppression du compte et de toutes ses données ; pages « Conditions d'utilisation » et « Confidentialité » (modèles à compléter)
+- **Administration** : comptes et leur activité (jamais le contenu des projets), désactiver ou réactiver un compte, lien de nouveau mot de passe, invitations, journal de sécurité
+- **Protections** : limites par adresse IP, refus des requêtes venues d'autres sites, taille des requêtes bornée, contenu réel des fichiers vérifié, mots de passe trop faciles refusés, journal de sécurité, ménage automatique des données périmées
 - Projets : un par appel d'offres, avec rôle (soumissionnaire ou acheteur), statut, référence, maître d'ouvrage, date limite ; recherche et questions limitées au projet ouvert
 - Lecture des PDF page par page, avec OCR français pour les pages scannées
 - Découpage qui conserve la page et l'article
@@ -44,6 +46,7 @@ Le projet sert aussi à apprendre l'IA agentique : il est construit étape par �
 | 6a. Veille : collecte et tri | Avis en ligne (Banque mondiale, Quotidien du Burkina), tri par compte, page Veille | Fait |
 | 6b. Veille : récapitulatif | E-mail du matin, « Créer le projet » depuis un avis | Fait |
 | 6c. Dossier de réponse | Pièces permanentes, assemblage, « prêt à déposer » (dépôt par l'utilisateur) | Fait |
+| 7. Plateforme | Administration, sessions, export des données, pages légales, protections contre les attaques, interface harmonisée | Fait |
 
 ## Installation
 
@@ -144,7 +147,15 @@ docker compose exec db psql -U ao -c "CREATE DATABASE ao_test"
 TEST_DATABASE_URL=postgresql://ao:ao@localhost:5433/ao_test pytest
 ```
 
-Ces tests n'appellent aucun service d'IA : ils utilisent de faux modèles locaux (et un faux serveur pour l'adaptateur compatible OpenAI). Ils suppriment les tables de cette base : utilise une base dédiée aux tests. Le test d'OCR est ignoré si Tesseract n'est pas installé.
+Ces tests n'appellent aucun service d'IA : ils utilisent de faux modèles locaux (et un faux serveur pour l'adaptateur compatible OpenAI). Ils vident les tables de cette base : utilise une base dédiée aux tests. Le test d'OCR est ignoré si Tesseract n'est pas installé.
+
+Le plus rapide : une base jetable, gardée en mémoire (rien n'est écrit sur le disque) :
+
+```bash
+docker run -d --rm --name plico-test-db --tmpfs /var/lib/postgresql/data -p 5434:5432 \
+  -e POSTGRES_USER=ao -e POSTGRES_PASSWORD=ao -e POSTGRES_DB=ao_test pgvector/pgvector:pg16 -c fsync=off
+TEST_DATABASE_URL=postgresql://ao:ao@localhost:5434/ao_test pytest
+```
 
 ## Taille des documents
 
@@ -248,8 +259,31 @@ Plico est prévu pour plusieurs entreprises à la fois : chaque projet appartien
 - **Sessions** : jeton aléatoire dans un cookie `HttpOnly` (illisible par le JavaScript de la page) et `SameSite=Lax` (non envoyé par les formulaires d'autres sites, ce qui protège des requêtes forgées) ; `Secure` en ligne (`PLICO_SECURE_COOKIES=1`). La base ne garde que le haché du jeton : une fuite de la base ne donne accès à aucun compte. Changer de mot de passe déconnecte les autres appareils.
 - **Mot de passe oublié** : lien par e-mail, valable 1 heure et utilisable une seule fois ; un nouveau lien annule le précédent ; 3 demandes par heure au plus. La réponse est la même que l'adresse ait un compte ou non, et l'e-mail part après la réponse : ni le message ni le temps de réponse ne révèlent qui est inscrit. Le jeton (haché en base) est après le `#` du lien : le navigateur ne l'envoie jamais au serveur dans l'adresse (ni journaux, ni en-tête Referer). Le nouveau mot de passe déconnecte tous les appareils. Sans serveur d'e-mails, le lien est écrit dans le journal ; un administrateur peut aussi en créer un : `python -m plico reset-password email`.
 - **Invitations** : code à usage unique (`PLICO-XXXX-XXXX-XXXX`), valable 14 jours, haché en base et montré une seule fois ; il est consommé dans la même transaction que la création du compte.
-- **Quotas** (par compte et par jour, réglables dans `.env`) : requêtes à l'IA (questions, agent, fiches), pages importées par jour, pages stockées au total. Vérifiés avant l'action (refus 429 avec un message clair), comptés après la réussite : une panne du fournisseur ne consomme pas de quota. L'administrateur n'en a pas. La clé d'IA personnelle (sans quota) viendra avec l'étape 5b.
+- **Quotas** (par compte et par jour, réglables dans `.env`) : requêtes à l'IA (questions, agent, fiches), pages importées par jour, pages stockées au total. Vérifiés avant l'action (refus 429 avec un message clair), comptés après la réussite : une panne du fournisseur ne consomme pas de quota. L'administrateur n'en a pas, ni un compte qui utilise sa propre clé d'IA (pour les requêtes à l'IA).
 - **Suppression du compte** : avec le mot de passe ; projets, documents, index, conversations, suivi, documents rédigés et fichiers PDF sont effacés.
+- **Appareils connectés** (« Mon compte ») : navigateur, adresse IP, date de connexion et dernière activité de chaque session ; en déconnecter une, ou toutes les autres. La liste ne contient jamais de jeton.
+- **Export des données** (« Mon compte ») : un ZIP avec `donnees.json` (compte, entreprise, projets, conversations, fiches, suivi, propositions, documents rédigés, pièces, veille, consommation, journal de sécurité) et les fichiers déposés. Ni haché de mot de passe, ni jeton, ni clé d'IA.
+- **Conditions** : l'inscription demande d'accepter les conditions d'utilisation et la politique de confidentialité (`/legal/conditions`, `/legal/confidentialite`), date enregistrée. Ces pages sont des **modèles** : les passages surlignés (éditeur, hébergeur, fournisseur d'IA, durées, autorité de protection des données, juridiction) sont à compléter, et le tout à faire relire par un juriste avant d'ouvrir au public.
+- **Administration** (page « Administration », administrateurs seulement) : liste des comptes avec projets, pages, requêtes à l'IA du jour et sessions ; **désactiver** un compte (déconnecté partout, plus de connexion possible, données gardées) ou le réactiver ; créer un **lien de nouveau mot de passe** à transmettre soi-même ; invitations ; **journal de sécurité**. Un administrateur ne peut pas désactiver son propre compte, et ne voit jamais le contenu des projets.
+
+## Sécurité
+
+| Attaque | Protection |
+| --- | --- |
+| Deviner un mot de passe | 5 échecs par e-mail en 15 min, puis pause ; 30 essais par adresse IP en 15 min ; mots de passe courants, trop répétitifs ou égaux à l'e-mail refusés (10 à 200 caractères) |
+| Inscriptions ou demandes de lien en masse | 10 inscriptions et 5 demandes de lien par heure et par adresse IP ; 1 500 requêtes par 5 min et par adresse sur l'API |
+| Requête forgée depuis un autre site (CSRF) | Cookie `SameSite=Lax`, et toute requête qui modifie quelque chose est refusée si le navigateur la déclare venue d'un autre site (`Sec-Fetch-Site`, `Origin`, y compris l'origine `null`) |
+| Injection de code dans la page (XSS) | Tout texte venu de l'extérieur (documents, avis, e-mails, saisies) passe par `esc()` avant affichage ; `Content-Security-Policy` ; cookie `HttpOnly` |
+| Fichier piégé | Contenu réel vérifié (premiers octets : un « .pdf » doit être un PDF), fichiers vides refusés, 50 Mo au plus ; noms de fichiers jamais utilisés tels quels sur le disque |
+| Requête énorme | 2 Mo au plus (55 Mo pour les envois de fichiers), refus 413 avant lecture ; Caddy borne aussi la taille |
+| Accès aux données d'un autre compte | Chaque route vérifie le propriétaire, réponse 404 ; testé route par route |
+| Compte volé | Appareils visibles et déconnectables ; changer de mot de passe ou le réinitialiser déconnecte partout ; l'administrateur peut désactiver le compte |
+| Pages mises en cache | `Cache-Control: no-store` sur l'API ; `Permissions-Policy`, `Cross-Origin-Opener-Policy` |
+
+- **Journal de sécurité** (`audit_log`) : connexions et refus, inscriptions, changements et réinitialisations de mot de passe, sessions fermées, comptes désactivés, exports, invitations, clés d'IA. Jamais de mot de passe, de jeton ni de clé. Un mauvais mot de passe sur un compte désactivé reste « E-mail ou mot de passe incorrect » : on ne révèle pas l'état du compte à qui ne connaît pas le mot de passe.
+- **Ménage automatique** (worker, toutes les 6 heures) : journal de sécurité après un an, consommation après 400 jours, alertes e-mail après un an, tâches terminées après 30 jours, sessions et liens expirés.
+- **Erreurs** : chaque réponse en erreur a un message en français, y compris les erreurs du framework (route inconnue, méthode non permise…). Dans la page : messages selon le code (413, 429, 502 à 504), bandeau quand la connexion internet est coupée, bouton « Réessayer » sur les pages qui n'ont pas pu se charger.
+- **Limites** : les compteurs par adresse IP sont en mémoire, propres à un processus serveur (suffisant avec un seul serveur ; au-delà, à mettre en base ou dans Redis).
 - **Fournisseur d'IA** : les documents sont envoyés au fournisseur configuré. L'offre gratuite de Gemini autorise Google à utiliser ces contenus pour améliorer ses produits : pour des dossiers de clients, utiliser une offre payante (quel que soit le fournisseur).
 
 ## Mise en production

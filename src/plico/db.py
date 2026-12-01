@@ -460,6 +460,34 @@ CREATE INDEX alert_emails_user_idx ON alert_emails (user_id, received_at DESC);
 """
 
 
+MIGRATION_17_ACCOUNT_SECURITY = """
+-- Comptes : désactivation par l'administrateur, acceptation des conditions d'utilisation.
+ALTER TABLE users ADD COLUMN disabled_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN terms_accepted_at TIMESTAMPTZ;
+-- Sessions : appareil et dernière activité, pour que chacun voie où son compte est ouvert.
+ALTER TABLE sessions ADD COLUMN id BIGSERIAL;
+ALTER TABLE sessions ADD COLUMN user_agent TEXT;
+ALTER TABLE sessions ADD COLUMN ip TEXT;
+ALTER TABLE sessions ADD COLUMN last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now();
+CREATE UNIQUE INDEX sessions_id_idx ON sessions (id);
+-- Journal de sécurité : connexions, échecs, mots de passe, actions de l'administrateur.
+CREATE TABLE audit_log (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    actor_id BIGINT REFERENCES users(id) ON DELETE SET NULL,  -- qui a agi (l'administrateur, s'il y a lieu)
+    event TEXT NOT NULL,
+    detail TEXT,
+    ip TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX audit_log_recent_idx ON audit_log (created_at DESC);
+CREATE INDEX audit_log_user_idx ON audit_log (user_id, created_at DESC);
+"""
+
+
+SCHEMA_VERSION = 17  # dernière migration : à tenir à jour avec la liste ci-dessous
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -479,7 +507,9 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (14, MIGRATION_14_BID_DOSSIER),
         (15, MIGRATION_15_SEVERAL_DOCUMENTS_PER_PIECE),
         (16, MIGRATION_16_EMAIL_ALERTS),
+        (17, MIGRATION_17_ACCOUNT_SECURITY),
     ]
+    assert migrations[-1][0] == SCHEMA_VERSION
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("
         "version INT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"

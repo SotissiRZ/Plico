@@ -52,6 +52,20 @@ STATUS_LABELS = {"fourni": "Fourni", "a_confirmer": "Suggestion à confirmer", "
 _NUMBERS = {"un": 1, "une": 1, "deux": 2, "trois": 3, "quatre": 4, "six": 6, "douze": 12, "dix-huit": 18}
 
 
+# Premiers octets attendus pour chaque format : un fichier renommé (« facture.exe » en « .pdf »,
+# une page web déguisée…) est refusé.
+SIGNATURES = {".pdf": (b"%PDF",), ".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",),
+              ".docx": (b"PK\x03\x04",), ".xlsx": (b"PK\x03\x04",), ".doc": (b"\xd0\xcf\x11\xe0",)}
+
+
+def check_signature(path: Path, extension: str) -> None:
+    with path.open("rb") as file:
+        head = file.read(8)
+    if not any(head.startswith(signature) for signature in SIGNATURES.get(extension, (b"",))):
+        path.unlink(missing_ok=True)
+        raise AppError(f"Le contenu de ce fichier ne correspond pas à un fichier {extension[1:].upper()}.", 422)
+
+
 def company_dir(root: Path, user_id: int) -> Path:
     """Rangées avec les PDF des projets (même volume, mêmes sauvegardes), à part par compte."""
     return root / "_entreprises" / str(user_id)
@@ -139,6 +153,7 @@ def add_company_document(connection: psycopg.Connection, root: Path, user_id: in
     if size == 0:
         (folder / stored).unlink(missing_ok=True)
         raise AppError("Le fichier est vide.", 422)
+    check_signature(folder / stored, extension)
     with connection.cursor(row_factory=dict_row) as cursor:
         document = cursor.execute(
             f"INSERT INTO company_documents (user_id, kind, label, filename, stored_name, size, issued_on, expires_on) "
@@ -457,6 +472,10 @@ def save_attachment(connection: psycopg.Connection, pdf_dir: Path, project_id: i
                 temporary.unlink(missing_ok=True)
                 raise AppError(f"Fichier trop volumineux ({MAX_FILE_MB} Mo au plus).", 413)
             out.write(block)
+    if size == 0:
+        temporary.unlink(missing_ok=True)
+        raise AppError("Le fichier est vide.", 422)
+    check_signature(temporary, Path(name).suffix.lower())
     provider_id = add_provider(connection, task_id, attachment_name=name)
     temporary.rename(folder / f"{task_id}-{provider_id}-{name}")
     return provider_id

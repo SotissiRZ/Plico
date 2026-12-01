@@ -13,6 +13,7 @@ from typing import Literal
 import psycopg
 from fastapi import BackgroundTasks, Depends, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -139,6 +140,7 @@ class LoginRequest(BaseModel):
 
 class SignupRequest(LoginRequest):
     invitation: str = Field(min_length=4, max_length=40)
+    accept_terms: bool = False  # conditions d'utilisation et politique de confidentialité
 
 
 class ForgotRequest(BaseModel):
@@ -287,6 +289,16 @@ def create_app(
 
     throttle = accounts.LoginThrottle()
     limits = settings.limits
+    # Freins contre les robots : par adresse IP, sur les routes publiques sensibles, et en général.
+    login_limit = accounts.RateLimiter(30, 900, "Trop de tentatives de connexion depuis cette adresse : réessaie dans 15 minutes.")
+    signup_limit = accounts.RateLimiter(10, 3600, "Trop d'inscriptions depuis cette adresse : réessaie dans une heure.")
+    forgot_limit = accounts.RateLimiter(5, 3600, "Trop de demandes depuis cette adresse : réessaie dans une heure.")
+    reset_limit = accounts.RateLimiter(10, 3600, "Trop d'essais depuis cette adresse : réessaie dans une heure.")
+    global_limit = accounts.RateLimiter(1500, 300, "Trop de requêtes : patiente quelques minutes.")
+
+    def client_ip(request: Request) -> str | None:
+        # Derrière Caddy (--proxy), uvicorn remplace l'adresse par celle du visiteur (X-Forwarded-For).
+        return request.client.host if request.client else None
 
     def current_user(request: Request, connection=Depends(db)) -> dict:
         user = accounts.session_user(connection, request.cookies.get(SESSION_COOKIE))
@@ -356,6 +368,19 @@ def create_app(
     for error_class in (AppError, psycopg.OperationalError, ProviderError):
         app.add_exception_handler(error_class, known_error)
 
+    GENERIC_HTTP = {400: "Requête invalide.", 401: "Connecte-toi pour continuer.", 403: "Accès refusé.",
+                    404: "Introuvable.", 405: "Action non permise ici.", 413: "Requête trop volumineuse.",
+                    429: "Trop de requêtes : patiente quelques minutes."}
+
+    @app.exception_handler(StarletteHTTPException)
+    def http_error(_request: Request, error: StarletteHTTPException) -> JSONResponse:
+        # Nos messages sont déjà en français ; ceux du framework (« Not Found »…) sont traduits.
+        framework = {"Not Found", "Method Not Allowed", "Unauthorized", "Forbidden", "Bad Request",
+                     "Request Entity Too Large", "Too Many Requests", "Internal Server Error"}
+        detail = error.detail if isinstance(error.detail, str) and error.detail and error.detail not in framework \
+            else GENERIC_HTTP.get(error.status_code, "Erreur.")
+        return JSONResponse({"detail": detail}, error.status_code, headers=getattr(error, "headers", None))
+
     @app.exception_handler(RequestValidationError)
     def invalid_request(_request: Request, error: RequestValidationError) -> JSONResponse:
         messages = [_validation_message(e) for e in error.errors()]
@@ -365,9 +390,39 @@ def create_app(
     def unexpected_error(_request: Request, error: Exception) -> JSONResponse:
         return JSONResponse({"detail": _unexpected(error)}, 500)
 
+    UPLOAD_PATHS = ("/documents", "/company-documents", "/attachment", "/alerts/file")
+    UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+    @app.middleware("http")
+    async def protections(request: Request, call_next):
+        """Avant toute route : requêtes venues d'autres sites refusées, taille bornée, débit limité."""
+        if request.method in UNSAFE_METHODS:
+            # Un autre site ne peut pas faire agir le navigateur d'un utilisateur connecté (CSRF) :
+            # l'origine déclarée par le navigateur doit être Plico lui-même (« null » : cadre isolé
+            # ou redirection venue d'ailleurs, refusée aussi).
+            origin = request.headers.get("origin")
+            host = request.headers.get("host", "")
+            if request.headers.get("sec-fetch-site") == "cross-site" or (
+                    origin and origin.split("://", 1)[-1] != host):
+                return JSONResponse({"detail": "Requête refusée : elle ne vient pas de Plico."}, 403)
+        size = request.headers.get("content-length")
+        limit = (MAX_UPLOAD_MB + 5) * 1024 * 1024 if request.url.path.endswith(UPLOAD_PATHS) else 2 * 1024 * 1024
+        if size and size.isdigit() and int(size) > limit:
+            return JSONResponse({"detail": "Requête trop volumineuse."}, 413)
+        if request.url.path.startswith("/api/"):
+            try:
+                global_limit.check(client_ip(request))
+            except AppError as error:
+                return JSONResponse({"detail": str(error)}, 429)
+        return await call_next(request)
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         response = await call_next(request)
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")  # données privées : jamais en cache
         # Défenses du navigateur : pas d'affichage dans un cadre d'un autre site, pas de
         # devinette du type de fichier, pas d'adresse transmise ailleurs, scripts du site seulement.
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -385,6 +440,13 @@ def create_app(
         connection.execute("SELECT 1")
         return {"ok": True}
 
+    @app.get("/legal/{page}", include_in_schema=False)
+    def legal(page: str) -> FileResponse:
+        pages = {"confidentialite": "legal-confidentialite.html", "conditions": "legal-conditions.html"}
+        if page not in pages:
+            raise HTTPException(404, "Page introuvable")
+        return FileResponse(STATIC_DIR / pages[page])
+
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
@@ -397,14 +459,19 @@ def create_app(
         return {"has_users": accounts.count_users(connection) > 0}
 
     @app.post("/api/auth/signup", status_code=201)
-    def signup(body: SignupRequest, connection=Depends(db)) -> JSONResponse:
-        user = accounts.sign_up(connection, body.email, body.password, body.invitation)
-        return with_session(jsonable(user), accounts.open_session(connection, user["id"]), 201)
+    def signup(body: SignupRequest, request: Request, connection=Depends(db)) -> JSONResponse:
+        signup_limit.check(client_ip(request))
+        user = accounts.sign_up(connection, body.email, body.password, body.invitation, body.accept_terms)
+        accounts.audit(connection, "inscription", user["id"], ip=client_ip(request))
+        token = accounts.open_session(connection, user["id"], request.headers.get("user-agent"), client_ip(request))
+        return with_session(jsonable(user), token, 201)
 
     @app.post("/api/auth/login")
-    def login(body: LoginRequest, connection=Depends(db)) -> JSONResponse:
-        user = accounts.authenticate(connection, body.email, body.password, throttle)
-        return with_session(jsonable(user), accounts.open_session(connection, user["id"]))
+    def login(body: LoginRequest, request: Request, connection=Depends(db)) -> JSONResponse:
+        login_limit.check(client_ip(request))
+        user = accounts.authenticate(connection, body.email, body.password, throttle, client_ip(request))
+        token = accounts.open_session(connection, user["id"], request.headers.get("user-agent"), client_ip(request))
+        return with_session(jsonable(user), token)
 
     @app.post("/api/auth/logout")
     def logout(request: Request, connection=Depends(db)) -> JSONResponse:
@@ -414,27 +481,32 @@ def create_app(
         return response
 
     @app.post("/api/auth/forgot")
-    def forgot(body: ForgotRequest, background: BackgroundTasks, connection=Depends(db)) -> dict:
+    def forgot(body: ForgotRequest, background: BackgroundTasks, request: Request, connection=Depends(db)) -> dict:
         """Toujours la même réponse, et l'e-mail part APRÈS elle : ni le message ni le temps de
         réponse ne disent si l'adresse a un compte. Le jeton est dans le # du lien : le navigateur
         ne l'envoie jamais au serveur dans l'adresse (ni journaux ni en-tête Referer)."""
+        forgot_limit.check(client_ip(request))
         found = accounts.request_password_reset(connection, body.email)
         if found is not None:
             user, token = found
+            accounts.audit(connection, "lien_reinitialisation", user["id"], ip=client_ip(request))
             subject, text = accounts.reset_email(f"{settings.public_url}/#/reset/{token}")
             background.add_task(_send_quietly, settings, user["email"], subject, text)
         return {"sent": True}
 
     @app.post("/api/auth/reset")
-    def reset(body: ResetRequest, connection=Depends(db)) -> JSONResponse:
+    def reset(body: ResetRequest, request: Request, connection=Depends(db)) -> JSONResponse:
         """Nouveau mot de passe, puis connexion directe (les autres sessions sont fermées)."""
-        user = accounts.reset_password(connection, body.token, body.password)
+        reset_limit.check(client_ip(request))
+        user = accounts.reset_password(connection, body.token, body.password)  # refusé si le compte est désactivé
         throttle.success(user["email"])  # les échecs de connexion passés ne bloquent plus
-        return with_session(jsonable(user), accounts.open_session(connection, user["id"]))
+        accounts.audit(connection, "mot_de_passe_reinitialise", user["id"], ip=client_ip(request))
+        token = accounts.open_session(connection, user["id"], request.headers.get("user-agent"), client_ip(request))
+        return with_session(jsonable(user), token)
 
     @app.get("/api/me")
     def me(user=Depends(current_user), connection=Depends(db)) -> dict:
-        public = {k: v for k, v in user.items() if not k.startswith("llm_") and k != "has_own_key"}
+        public = {k: v for k, v in user.items() if not k.startswith("llm_") and k not in ("has_own_key", "session_id")}
         return {**public, "usage": accounts.usage_today(connection, user["id"]),
                 "pages_total": accounts.total_pages(connection, user["id"]),
                 "limits": None if user["is_admin"] else limits,
@@ -450,11 +522,14 @@ def create_app(
     @app.put("/api/me/ai-key")
     def set_ai_key(body: AiKey, user=Depends(current_user), connection=Depends(db)) -> dict:
         """Clé testée par un petit appel, puis enregistrée chiffrée ; jamais renvoyée en entier."""
-        return save_key(connection, settings, user["id"], body.provider, body.model, body.api_key)
+        saved = save_key(connection, settings, user["id"], body.provider, body.model, body.api_key)
+        accounts.audit(connection, "cle_ia_ajoutee", user["id"], detail=body.provider)
+        return saved
 
     @app.delete("/api/me/ai-key")
     def remove_ai_key(user=Depends(current_user), connection=Depends(db)) -> dict:
         clear_key(connection, user["id"])
+        accounts.audit(connection, "cle_ia_retiree", user["id"])
         return {"deleted": True}
 
     @app.get("/api/jobs/{job_id}")
@@ -468,14 +543,72 @@ def create_app(
     def password(body: PasswordChange, request: Request, user=Depends(current_user), connection=Depends(db)) -> dict:
         accounts.change_password(connection, user["id"], body.current, body.new,
                                  keep_token=request.cookies.get(SESSION_COOKIE))
+        accounts.audit(connection, "mot_de_passe_change", user["id"], ip=client_ip(request))
         return {"changed": True}
 
     @app.delete("/api/me")
-    def delete_me(body: AccountDelete, user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
+    def delete_me(body: AccountDelete, request: Request, user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
         deleted = accounts.delete_account(connection, user["id"], body.password, pdf_dir)
+        accounts.audit(connection, "compte_supprime", None, detail=f"compte n°{user['id']}", ip=client_ip(request))
         response = JSONResponse({"deleted": True, "projects": deleted})
         response.delete_cookie(SESSION_COOKIE, path="/")
         return response
+
+    @app.get("/api/me/sessions")
+    def sessions(user=Depends(current_user), connection=Depends(db)) -> list[dict]:
+        return [{**s, "current": s["id"] == user["session_id"]} for s in accounts.list_sessions(connection, user["id"])]
+
+    @app.delete("/api/me/sessions/{session_id}")
+    def close_one_session(session_id: int, request: Request, user=Depends(current_user), connection=Depends(db)) -> dict:
+        if not accounts.revoke_session(connection, user["id"], session_id):
+            raise HTTPException(404, "Session introuvable")
+        accounts.audit(connection, "session_fermee", user["id"], ip=client_ip(request))
+        return {"deleted": session_id}
+
+    @app.post("/api/me/sessions/close-others")
+    def close_other_sessions(request: Request, user=Depends(current_user), connection=Depends(db)) -> dict:
+        """Déconnecter tous les autres appareils (téléphone perdu, ordinateur partagé…)."""
+        closed = accounts.revoke_other_sessions(connection, user["id"], user["session_id"])
+        accounts.audit(connection, "deconnexion_partout", user["id"], detail=f"{closed} session(s)", ip=client_ip(request))
+        return {"closed": closed}
+
+    @app.get("/api/me/export")
+    def export_me(request: Request, user=Depends(current_user), connection=Depends(db)) -> Response:
+        """Toutes les données du compte, en ZIP (droit d'accès et de portabilité)."""
+        content = accounts.export_account(connection, user["id"], pdf_dir)
+        accounts.audit(connection, "export_donnees", user["id"], ip=client_ip(request))
+        return Response(content, media_type="application/zip",
+                        headers={"Content-Disposition": 'attachment; filename="mes-donnees-plico.zip"'})
+
+    # --- Administration (administrateurs seulement) -------------------------------------
+
+    @app.get("/api/admin/users")
+    def admin_users(_admin=Depends(admin_user), connection=Depends(db)) -> list[dict]:
+        return accounts.list_users(connection)
+
+    @app.post("/api/admin/users/{user_id}/disable")
+    def admin_disable(user_id: int, request: Request, admin=Depends(admin_user), connection=Depends(db)) -> dict:
+        return accounts.set_disabled(connection, user_id, True, admin, client_ip(request))
+
+    @app.post("/api/admin/users/{user_id}/enable")
+    def admin_enable(user_id: int, request: Request, admin=Depends(admin_user), connection=Depends(db)) -> dict:
+        return accounts.set_disabled(connection, user_id, False, admin, client_ip(request))
+
+    @app.post("/api/admin/users/{user_id}/reset-link")
+    def admin_reset_link(user_id: int, request: Request, admin=Depends(admin_user), connection=Depends(db)) -> dict:
+        """Lien « nouveau mot de passe » à transmettre à la personne (si les e-mails ne sont pas configurés)."""
+        target = accounts.get_user(connection, user_id)
+        if target is None:
+            raise HTTPException(404, "Compte introuvable")
+        found = accounts.request_password_reset(connection, target["email"])
+        if found is None:
+            raise AppError("Trop de liens demandés pour ce compte dans l'heure : réessaie plus tard.", 429)
+        accounts.audit(connection, "lien_reinitialisation", user_id, admin["id"], "créé par l'administrateur", client_ip(request))
+        return {"link": f"{settings.public_url}/#/reset/{found[1]}", "valid_hours": accounts.RESET_HOURS}
+
+    @app.get("/api/admin/audit")
+    def admin_audit(_admin=Depends(admin_user), connection=Depends(db)) -> dict:
+        return {"events": accounts.recent_audit(connection, 200), "labels": accounts.AUDIT_EVENTS}
 
     @app.get("/api/admin/invitations")
     def invitations(_admin=Depends(admin_user), connection=Depends(db)) -> list[dict]:
@@ -484,6 +617,7 @@ def create_app(
     @app.post("/api/admin/invitations", status_code=201)
     def invite(body: InvitationCreate, admin=Depends(admin_user), connection=Depends(db)) -> dict:
         code, invitation = accounts.create_invitation(connection, admin["id"], body.note, body.days)
+        accounts.audit(connection, "invitation_creee", None, admin["id"], body.note or None)
         return {"code": code, **invitation}  # le code n'est montré qu'ici, une seule fois
 
     @app.delete("/api/admin/invitations/{invitation_id}")

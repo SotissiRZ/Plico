@@ -35,7 +35,6 @@
   .nav-link { display: block; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); text-decoration: none;
               color: var(--text); text-align: center; font-size: 14px; }
   .nav-link:hover, .nav-link.on { border-color: #c9d6f7; background: var(--accent-soft); color: var(--accent); }
-  .veille-head p { margin: 4px 0 0; }
   .country-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 4px 12px; margin: 8px 0; }
   .country-grid label { display: flex; gap: 6px; align-items: center; font-size: 13.5px; }
   .country-grid input, .veille-settings .check-row input { width: auto; }
@@ -89,6 +88,9 @@
   .account-form h1 { margin: 0; font-size: 18px; }
   .field-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
   .field-row input { flex: 1 1 180px; width: auto; }
+  /* Champ avec son intitulé (label en colonne) : c'est le label qui partage la ligne, pas le champ. */
+  .field-row > .field { flex: 1 1 180px; min-width: 0; }
+  .field-row > .field input { flex: none; width: 100%; }
   .usage-row { font-size: 13px; margin-bottom: 10px; }
   .check-row { display: flex; gap: 8px; align-items: baseline; font-size: 14px; }
   .check-row input { width: auto; }
@@ -97,6 +99,54 @@
   .usage-row .progress.full span { background: var(--danger); }
   .invite-code { font: 600 16px ui-monospace, monospace; background: var(--accent-soft); color: var(--accent);
                  padding: 8px 12px; border-radius: 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .invite-code.link-code { font-size: 12.5px; word-break: break-all; }
+  /* --- Navigation de la barre latérale : un seul style pour toutes les pages --- */
+  .side-nav { display: flex; flex-direction: column; gap: 4px; }
+  .side-nav .nav-link { text-align: left; border-color: transparent; background: none; width: 100%; font: inherit;
+                        font-size: 14px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
+  .side-nav .nav-link:hover { border-color: var(--line); background: var(--bg); color: var(--text); }
+  .side-nav .nav-link.on { border-color: #c9d6f7; background: var(--accent-soft); color: var(--accent); }
+  .side-title { font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+                font-weight: 600; margin: 4px 0 -6px; }
+  .auth-card label a { color: var(--accent); }
+  .legal-links { display: flex; gap: 10px; justify-content: center; font-size: 12px; flex-wrap: wrap; }
+  .legal-links a { color: var(--muted); }
+  /* --- En-tête commun des pages (Veille, Mes pièces, Administration) --- */
+  .page-head { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 16px; flex-wrap: wrap; }
+  .page-head > div { flex: 1; min-width: 240px; }
+  .page-head h1 { margin: 0; font-size: 22px; }
+  .page-head p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+  .page-head .head-actions { display: flex; gap: 8px; align-items: center; }
+  .loading { color: var(--muted); padding: 8px 0; }
+  .empty-state { text-align: center; color: var(--muted); padding: 22px 12px; font-size: 14px; }
+  .section-gap { margin-top: 16px; }
+  /* --- Tableaux d'administration --- */
+  table.admin { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  table.admin th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: .03em;
+                   color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  table.admin td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  table.admin tr:last-child td { border-bottom: none; }
+  table.admin tr.disabled td { color: var(--muted); }
+  table.admin .actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .badge.off { background: #fde4e4; color: var(--danger); border-color: #f5c2c2; }
+  .badge.admin { background: #eef4ff; color: #2457d6; border-color: #cddcfb; }
+  .session-list li .item-label small { display: block; color: var(--muted); }
+  /* --- Hors ligne --- */
+  .offline { position: fixed; top: 0; left: 0; right: 0; z-index: 300; background: #7a5200; color: #fff;
+             text-align: center; font-size: 13.5px; padding: 6px 12px; }
+  .offline[hidden] { display: none; }
+  body.is-offline .app, body.is-offline .auth { top: 32px; }
+  body.is-offline .app { height: calc(100vh - 32px); margin-top: 32px; }
+  body.is-offline .sidebar, body.is-offline main { height: calc(100vh - 32px); }
+  /* Comptes sur téléphone : une carte par compte au lieu d'un tableau trop large. */
+  @media (max-width: 760px) {
+    table.admin.cards thead { display: none; }
+    table.admin.cards tr { display: block; border-bottom: 1px solid var(--line); padding: 8px 0; }
+    table.admin.cards td { display: inline-block; border: none; padding: 2px 8px 2px 0; }
+    table.admin.cards td:first-child, table.admin.cards td:last-child { display: block; }
+    table.admin.cards td[data-label]::before { content: attr(data-label) " : "; color: var(--muted); font-size: 12px; }
+    table.admin.cards .actions { justify-content: flex-start; margin-top: 4px; }
+  }
   .project-item { display: block; width: 100%; text-align: left; border: 1px solid transparent;
                   padding: 10px; border-radius: 8px; background: none; }
   .project-item:hover { background: var(--bg); }
@@ -422,15 +472,20 @@
 </style>
 </head>
 <body>
+<div class="offline" id="offline" role="status" hidden>Pas de connexion internet : tes actions reprendront quand elle reviendra.</div>
 <div class="toasts" id="toasts" role="alert" aria-live="assertive"></div>
 <div class="backdrop" id="backdrop"></div>
 <div class="app">
   <aside class="sidebar">
     <div class="brand">Plico<small>Vos appels d'offres, sourcés et suivis</small></div>
     <button class="primary" id="new-project">+ Nouveau projet</button>
-    <button id="open-profile" type="button" title="Ce que l'agent sait de ton entreprise">Mon entreprise</button>
-    <a href="#/veille" class="nav-link" id="nav-veille">Veille des appels d'offres</a>
-    <a href="#/pieces" class="nav-link" id="nav-pieces">Mes pièces</a>
+    <nav class="side-nav" aria-label="Navigation">
+      <a href="#/veille" class="nav-link" id="nav-veille">Veille des appels d'offres</a>
+      <a href="#/pieces" class="nav-link" id="nav-pieces">Mes pièces</a>
+      <button type="button" class="nav-link" id="open-profile" title="Ce que l'agent sait de ton entreprise">Mon entreprise</button>
+      <a href="#/admin" class="nav-link" id="nav-admin" hidden>Administration</a>
+    </nav>
+    <div class="side-title">Projets</div>
     <input id="filter" type="search" placeholder="Filtrer les projets…" aria-label="Filtrer les projets">
     <ul class="project-list" id="projects"><li class="muted">Chargement…</li></ul>
     <div class="account-box" id="account-box"></div>
@@ -489,6 +544,9 @@
       <label class="field signup-only" hidden><span>Code d'invitation</span>
         <input name="invitation" autocomplete="off" placeholder="PLICO-XXXX-XXXX-XXXX">
         <small>Plico est en bêta fermée : l'inscription se fait sur invitation.</small></label>
+      <label class="check-row signup-only" hidden style="font-size:13px"><input type="checkbox" name="accept_terms">
+        <span>J'accepte les <a href="/legal/conditions" target="_blank" rel="noopener">conditions d'utilisation</a>
+          et la <a href="/legal/confidentialite" target="_blank" rel="noopener">politique de confidentialité</a>.</span></label>
       <div class="error-box" id="auth-error" hidden></div>
       <div class="notice-box" id="auth-notice" hidden></div>
       <button type="submit" class="primary" id="auth-submit">Se connecter</button>
@@ -499,6 +557,8 @@
     </form>
     <p class="muted" id="auth-first" hidden style="font-size:13px">Aucun compte n'existe encore. Crée le compte
       administrateur sur le serveur : <code>python -m plico create-admin ton@email</code>, puis connecte-toi.</p>
+    <div class="legal-links"><a href="/legal/conditions" target="_blank" rel="noopener">Conditions d'utilisation</a>
+      <a href="/legal/confidentialite" target="_blank" rel="noopener">Confidentialité</a></div>
   </div>
 </div>
 
@@ -528,6 +588,15 @@
         <button type="button" id="password-save">Changer</button>
       </div>
       <small class="muted">Tes autres appareils seront déconnectés.</small></details>
+    <details id="sessions-box"><summary>Appareils connectés <span class="muted" id="sessions-count"></span></summary>
+      <p style="font-size:13px;margin:8px 0">Les navigateurs où ton compte est ouvert. Un appareil que tu ne reconnais
+        pas ? Déconnecte-le, puis change de mot de passe.</p>
+      <ul class="task-list session-list" id="session-list"></ul>
+      <button type="button" class="compact" id="sessions-close-others">Déconnecter tous les autres appareils</button></details>
+    <details><summary>Mes données</summary>
+      <p style="font-size:13px;margin:8px 0">Télécharge tout ce que Plico garde de ton compte : un fichier ZIP avec tes
+        projets, questions, fiches, suivi, documents rédigés, pièces et les PDF déposés.</p>
+      <a class="nav-link" style="display:inline-block" href="/api/me/export" id="account-export" download>Télécharger mes données (.zip)</a></details>
     <details><summary class="err">Supprimer mon compte</summary>
       <p style="font-size:13px">Supprime définitivement ton compte et <b>toutes</b> ses données : projets, documents
         PDF, conversations, suivi, documents rédigés. Rien ne pourra être récupéré.</p>
@@ -536,21 +605,6 @@
         <button type="button" class="danger" id="account-delete">Supprimer définitivement</button>
       </div></details>
     <div class="dialog-actions"><button type="button" id="account-close">Fermer</button></div>
-  </form>
-</dialog>
-
-<dialog id="invite-dialog">
-  <form method="dialog" class="account-form">
-    <h1>Invitations</h1>
-    <p class="muted" style="margin:0;font-size:13px">Un code par personne, à usage unique, valable 14 jours.
-      Il n'est affiché qu'une fois : copie-le et envoie-le.</p>
-    <div class="field-row">
-      <input name="note" maxlength="200" placeholder="Pour qui ? (ex. : Cabinet Alami)">
-      <button type="button" class="primary" id="invite-create">Créer un code</button>
-    </div>
-    <div id="invite-new"></div>
-    <ul class="task-list" id="invite-list"></ul>
-    <div class="dialog-actions"><button type="button" id="invite-close">Fermer</button></div>
   </form>
 </dialog>
 
@@ -630,6 +684,27 @@ const state = {meta: null, projects: [], project: null, documents: [], tab: "que
                // Propositions de l'agent connues (statut à jour), et question à envoyer à l'ouverture.
                proposals: {}, pendingQuestion: null};
 
+// Message lisible pour une réponse en erreur : celui du serveur s'il en donne un, sinon selon le code
+// (un proxy ou une coupure peut renvoyer une page HTML sans message).
+const STATUS_MESSAGES = {
+  413: "Fichier ou envoi trop volumineux.",
+  429: "Trop de requêtes en peu de temps : patiente quelques minutes, puis réessaie.",
+  502: "Plico redémarre ou est en maintenance : réessaie dans un instant.",
+  503: "Service momentanément indisponible : réessaie dans un instant.",
+  504: "Le serveur a mis trop de temps à répondre : réessaie dans un instant.",
+};
+function errorFor(response, body) {
+  const detail = typeof body?.detail === "string" ? body.detail : null;
+  const error = new Error(detail || STATUS_MESSAGES[response.status]
+    || (response.status >= 500 ? `Erreur du serveur (code ${response.status}) : réessaie dans un instant.`
+                               : `Requête refusée (code ${response.status}).`));
+  error.status = response.status;
+  return error;
+}
+const NETWORK_ERROR = () => new Error(navigator.onLine === false
+  ? "Pas de connexion internet : réessaie quand elle sera revenue."
+  : "Le serveur ne répond pas : vérifie ta connexion, puis réessaie.");
+
 async function api(path, options = {}) {
   if (options.json !== undefined) {
     options = {...options, body: JSON.stringify(options.json),
@@ -639,20 +714,37 @@ async function api(path, options = {}) {
   try {
     response = await fetch(path, options);
   } catch {  // le serveur est arrêté ou la connexion est coupée
-    throw new Error("Le serveur ne répond pas : vérifie qu'il est lancé (python -m plico serve).");
+    throw NETWORK_ERROR();
   }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    // Le serveur renvoie toujours {"detail": "message lisible"} ; sinon, message générique.
-    const detail = typeof body.detail === "string" ? body.detail : null;
-    const error = new Error(detail || `Erreur inattendue du serveur (code ${response.status}).`);
-    error.status = response.status;
     // Session expirée ou absente : retour à l'écran de connexion (sauf pendant la connexion elle-même).
     if (response.status === 401 && !path.startsWith("/api/auth/")) showLogin();
-    throw error;
+    throw errorFor(response, body);
   }
   return body;
 }
+
+// Téléchargement authentifié (export…) : on passe par fetch pour pouvoir afficher une erreur lisible.
+async function download(path, filename) {
+  let response;
+  try { response = await fetch(path); } catch { throw NETWORK_ERROR(); }
+  if (!response.ok) throw errorFor(response, await response.json().catch(() => ({})));
+  const url = URL.createObjectURL(await response.blob());
+  const link = Object.assign(document.createElement("a"), {href: url, download: filename});
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// Bandeau « pas de connexion » : visible tant que le navigateur est hors ligne.
+const updateOnline = () => {
+  const offline = navigator.onLine === false;
+  $("#offline").hidden = !offline;
+  document.body.classList.toggle("is-offline", offline);
+};
+window.addEventListener("online", () => { updateOnline(); showNotice("Connexion rétablie."); });
+window.addEventListener("offline", updateOnline);
+updateOnline();
 
 // Traitement long (import, fiche) : le serveur répond tout de suite par une tâche, faite en
 // arrière-plan ; on la suit jusqu'au bout. `onWait` reçoit la tâche à chaque nouvelle.
@@ -680,12 +772,12 @@ async function streamApi(path, json, onEvent) {
     response = await fetch(path, {method: "POST", body: JSON.stringify(json),
                                   headers: {"Content-Type": "application/json"}});
   } catch {
-    throw new Error("Le serveur ne répond pas : vérifie qu'il est lancé (python -m plico serve).");
+    throw NETWORK_ERROR();
   }
   if (!response.ok) {  // refus avant le début du flux (projet introuvable, quota, clé manquante…)
     const body = await response.json().catch(() => ({}));
     if (response.status === 401) showLogin();
-    throw new Error(typeof body.detail === "string" ? body.detail : `Erreur inattendue du serveur (code ${response.status}).`);
+    throw errorFor(response, body);
   }
   const reader = response.body.getReader(), decoder = new TextDecoder();
   let buffer = "", answer = null;
@@ -748,6 +840,19 @@ function toLocalInput(iso) {  // ISO -> valeur pour <input type="datetime-local"
   return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
+// --- Gabarits communs des pages hors projet (Veille, Mes pièces, Administration) ---------
+const pageHead = (title, intro = "", actions = "") => `<div class="page-head"><div><h1>${esc(title)}</h1>
+    ${intro ? `<p>${intro}</p>` : ""}</div>${actions ? `<div class="head-actions">${actions}</div>` : ""}</div>`;
+const showPageLoading = (text = "Chargement…") => {
+  $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col"><p class="loading"><span class="spinner"></span>${esc(text)}</p></div></div>`;
+};
+const showPageError = (message) => {
+  $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col"><div class="error-box">${esc(message)}
+    <div style="margin-top:8px"><button type="button" class="compact" data-retry>Réessayer</button></div></div></div></div>`;
+};
+document.addEventListener("click", (e) => { if (e.target.closest("[data-retry]")) render(); });
+const emptyState = (text) => `<div class="empty-state">${text}</div>`;
+
 // --- Navigation : #/p/12 ou #/p/12/documents -----------------------------------
 function route() {
   const match = location.hash.match(/^#\/p\/(\d+)(?:\/(documents|questions|suivi|dossier))?/);
@@ -784,11 +889,11 @@ $("#filter").addEventListener("input", renderProjectList);
 async function render() {
   const {id, tab} = route();
   renderProjectList();
-  $("#nav-veille").classList.toggle("on", location.hash === "#/veille");
-  $("#nav-pieces").classList.toggle("on", location.hash === "#/pieces");
+  for (const page of ["veille", "pieces", "admin"]) $(`#nav-${page}`).classList.toggle("on", location.hash === `#/${page}`);
   $("#main").onclick = null;  // chaque page pose son propre gestionnaire
   if (location.hash === "#/veille") return renderVeille();
   if (location.hash === "#/pieces") return renderPieces();
+  if (location.hash === "#/admin") return renderAdmin();
   if (!id) return renderHome();
   try {
     if (state.project?.id !== id) {
@@ -800,8 +905,7 @@ async function render() {
     [state.project, state.documents] = await Promise.all([
       api(`/api/projects/${id}`), api(`/api/projects/${id}/documents`)]);
   } catch (error) {
-    $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="error-box">${esc(error.message)}</div></div>`;
-    return;
+    return showPageError(error.message);
   }
   // Sans document, on ouvre directement l'onglet Documents : c'est la seule chose à faire.
   state.tab = tab || (state.documents.length ? "fiche" : "documents");
@@ -1997,12 +2101,9 @@ const shortDate = (iso) => iso ? new Date(iso).toLocaleDateString("fr-FR") : "";
 
 async function renderPieces() {
   state.project = null;
-  $("#main").innerHTML = `<div class="page">${mobileTop()}<p class="muted"><span class="spinner"></span>Chargement…</p></div>`;
+  showPageLoading();
   let data;
-  try { data = await api("/api/company-documents"); } catch (error) {
-    $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="error-box">${esc(error.message)}</div></div>`;
-    return;
-  }
+  try { data = await api("/api/company-documents"); } catch (error) { return showPageError(error.message); }
   if (location.hash !== "#/pieces") return;
   const byKind = {};
   data.documents.forEach((d) => { (byKind[d.kind] ||= []).push(d); });
@@ -2013,10 +2114,9 @@ async function renderPieces() {
       <a class="item-src" href="/api/company-documents/${d.id}/file">Ouvrir ↓</a>
       <button class="remove" data-delete-piece="${d.id}" title="Supprimer" aria-label="Supprimer">✕</button></li>`;
   $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col">
-    <h1 style="margin:0">Mes pièces</h1>
-    <p class="muted" style="margin:4px 0 16px">Les documents permanents de ton entreprise, déposés une fois et réutilisés
+    ${pageHead("Mes pièces", `Les documents permanents de ton entreprise, déposés une fois et réutilisés
       dans le dossier de chaque appel d'offres. Indique leur date de délivrance : Plico vérifie qu'ils seront encore
-      valables à la date limite de dépôt (« datant de moins de 3 mois »…).</p>
+      valables à la date limite de dépôt (« datant de moins de 3 mois »…).`)}
     <form class="panel" id="piece-form">
       <h2>Ajouter une pièce</h2>
       <div class="field-row">
@@ -2222,12 +2322,9 @@ async function renderVeille() {
   state.project = null;
   document.querySelectorAll(".project-item.active").forEach((el) => el.classList.remove("active"));
   $("#nav-veille").classList.add("on");
-  $("#main").innerHTML = `<div class="page">${mobileTop()}<p class="muted"><span class="spinner"></span>Chargement…</p></div>`;
+  showPageLoading();
   let data;
-  try { data = await api("/api/veille"); } catch (error) {
-    $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="error-box">${esc(error.message)}</div></div>`;
-    return;
-  }
+  try { data = await api("/api/veille"); } catch (error) { return showPageError(error.message); }
   if (location.hash !== "#/veille") return;
   const s = data.settings, chosen = new Set(s.countries);
   const good = data.matches.filter((m) => (m.score ?? 0) >= 40), weak = data.matches.filter((m) => (m.score ?? 0) < 40);
@@ -2236,10 +2333,10 @@ async function renderVeille() {
     + (src.source === "dgcmef_bf" && src.cursor ? ` · dernier Quotidien lu : n°${esc(src.cursor)}` : "")
     + (src.last_error ? ` · <span class="err">erreur : ${esc(src.last_error)}</span>` : "") + `</li>`).join("");
   $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col">
-    <div class="veille-head"><h1 style="margin:0">Veille des appels d'offres</h1>
-      <p class="muted">Chaque matin, Plico lit les avis publiés (Banque mondiale ; Quotidien des marchés publics du Burkina)
-      et note ceux de tes pays selon « Mon entreprise ». La note est un avis : c'est toi qui décides.</p></div>
-    <details class="panel veille-settings" style="margin-top:16px" ${s.enabled ? "" : "open"}>
+    ${pageHead("Veille des appels d'offres", `Chaque matin, Plico lit les avis publiés (Banque mondiale ; Quotidien des
+      marchés publics du Burkina ; tes alertes e-mail) et note ceux de tes pays selon « Mon entreprise ». La note est un
+      avis : c'est toi qui décides.`)}
+    <details class="panel veille-settings" ${s.enabled ? "" : "open"}>
       <summary style="margin:0"><b>Réglages</b> <span class="muted">· ${s.enabled ? `active, ${s.countries.length || "tous les"} pays` : "désactivée"}</span></summary>
       ${data.has_profile ? "" : `<p class="warn" style="font-size:13.5px">Présente d'abord ton entreprise dans « Mon entreprise » :
         c'est sur ce texte (activités, références) que se fait le tri.</p>`}
@@ -2370,7 +2467,7 @@ function setAuthMode(mode) {
   $("#auth-password").hidden = mode === "forgot";
   form.elements.email.required = mode !== "reset";
   form.elements.password.required = mode !== "forgot";
-  form.elements.invitation.required = mode === "signup";
+  form.elements.invitation.required = form.elements.accept_terms.required = mode === "signup";
   form.elements.password.autocomplete = ["signup", "reset"].includes(mode) ? "new-password" : "current-password";
   $("#auth-password-label").textContent = settings.password || "Mot de passe";
   $("#auth-submit").textContent = settings.submit;
@@ -2394,7 +2491,8 @@ $("#auth-form").addEventListener("submit", async (e) => {
   const data = Object.fromEntries(new FormData(e.target));
   const requests = {
     login: ["/api/auth/login", {email: data.email, password: data.password}],
-    signup: ["/api/auth/signup", data],
+    signup: ["/api/auth/signup", {email: data.email, password: data.password, invitation: data.invitation,
+                                  accept_terms: Boolean(data.accept_terms)}],
     forgot: ["/api/auth/forgot", {email: data.email}],
     reset: ["/api/auth/reset", {token: resetToken, password: data.password}],
   };
@@ -2430,10 +2528,11 @@ function renderAccountBox() {
   $("#account-box").innerHTML = me ? `<div class="who-row">
       <span class="who" title="${esc(me.email)}">${esc(me.email)}${me.is_admin ? " · admin" : ""}</span>
       <button type="button" class="link" id="logout" title="Se déconnecter">Déconnexion</button></div>
-    <div class="account-actions"><button type="button" id="open-account">Mon compte</button>
-      ${me.is_admin ? `<button type="button" id="open-invites">Invitations</button>` : ""}</div>` : "";
+    <div class="account-actions"><button type="button" id="open-account">Mon compte</button></div>
+    <div class="legal-links"><a href="/legal/conditions" target="_blank" rel="noopener">Conditions</a>
+      <a href="/legal/confidentialite" target="_blank" rel="noopener">Confidentialité</a></div>` : "";
+  $("#nav-admin").hidden = !me?.is_admin;
   $("#open-account")?.addEventListener("click", openAccount);
-  $("#open-invites")?.addEventListener("click", openInvites);
   $("#logout")?.addEventListener("click", async () => {
     try { await api("/api/auth/logout", {method: "POST"}); } catch {}
     location.hash = "";
@@ -2459,8 +2558,56 @@ async function openAccount() {
   renderAiKey(me);
   $("#email-reminders").checked = me.email_reminders;
   $("#email-note").textContent = me.email_enabled ? "" : "(l'envoi d'e-mails n'est pas encore configuré sur ce serveur)";
-  $("#account-dialog").showModal();
+  renderSessions();
+  if (!$("#account-dialog").open) $("#account-dialog").showModal();
 }
+
+// Appareil lisible à partir du User-Agent : « Edge sur Windows », « Safari sur iPhone »…
+function deviceName(agent) {
+  if (!agent) return "Appareil inconnu";
+  const browser = /Edg\//.test(agent) ? "Edge" : /OPR\//.test(agent) ? "Opera" : /Firefox\//.test(agent) ? "Firefox"
+    : /Chrome\//.test(agent) ? "Chrome" : /Safari\//.test(agent) ? "Safari" : "Navigateur";
+  const system = /iPhone/.test(agent) ? "iPhone" : /iPad/.test(agent) ? "iPad" : /Android/.test(agent) ? "Android"
+    : /Windows/.test(agent) ? "Windows" : /Mac OS X/.test(agent) ? "Mac" : /Linux/.test(agent) ? "Linux" : "";
+  return system ? `${browser} sur ${system}` : browser;
+}
+
+async function renderSessions() {
+  let sessions;
+  try { sessions = await api("/api/me/sessions"); } catch (error) {
+    $("#session-list").innerHTML = `<li class="err">${esc(error.message)}</li>`;
+    return;
+  }
+  $("#sessions-count").textContent = `· ${sessions.length}`;
+  $("#sessions-close-others").hidden = sessions.length < 2;
+  $("#session-list").innerHTML = sessions.map((s) => `<li>
+      <span class="item-label">${esc(deviceName(s.user_agent))}${s.current ? ` <span class="badge admin">cet appareil</span>` : ""}
+        <small>${s.ip ? `${esc(s.ip)} · ` : ""}connecté le ${esc(formatDate(s.created_at))} · actif le ${esc(formatDate(s.last_seen_at))}</small></span>
+      ${s.current ? "" : `<button type="button" class="compact" data-close-session="${s.id}">Déconnecter</button>`}</li>`).join("");
+}
+$("#session-list").addEventListener("click", async (e) => {
+  const id = e.target.dataset?.closeSession;
+  if (!id) return;
+  try { await api(`/api/me/sessions/${id}`, {method: "DELETE"}); } catch (error) { return showError(error.message); }
+  showNotice("Appareil déconnecté.");
+  renderSessions();
+});
+$("#sessions-close-others").addEventListener("click", async () => {
+  if (!confirm("Déconnecter tous tes autres appareils ? Tu restes connecté ici.")) return;
+  try {
+    const result = await api("/api/me/sessions/close-others", {method: "POST"});
+    showNotice(`${result.closed} appareil(s) déconnecté(s).`);
+  } catch (error) { return showError(error.message); }
+  renderSessions();
+});
+$("#account-export").addEventListener("click", async (e) => {
+  e.preventDefault();
+  const link = e.currentTarget;
+  link.textContent = "Préparation du fichier…";
+  try { await download("/api/me/export", "mes-donnees-plico.zip"); }
+  catch (error) { showError(error.message); }
+  finally { link.textContent = "Télécharger mes données (.zip)"; }
+});
 
 function renderAiKey(me) {
   const form = $("#account-dialog form"), key = me.ai_key;
@@ -2515,41 +2662,114 @@ $("#account-delete").addEventListener("click", async () => {
   } catch (error) { showError(error.message); }
 });
 
-async function openInvites() {
-  $("#invite-new").innerHTML = "";
-  await renderInvites();
-  $("#invite-dialog").showModal();
-}
-async function renderInvites() {
-  let items;
-  try { items = await api("/api/admin/invitations"); } catch (error) { return showError(error.message); }
-  $("#invite-list").innerHTML = items.map((i) => `<li>
+// --- Administration : comptes, invitations, journal de sécurité (administrateurs seulement) -------
+const shortDateTime = (iso) => iso ? new Date(iso).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"}) : "—";
+
+async function renderAdmin() {
+  state.project = null;
+  if (!state.me?.is_admin) return showPageError("Cette page est réservée aux administrateurs.");
+  showPageLoading();
+  let users, invitations, audit;
+  try {
+    [users, invitations, audit] = await Promise.all([
+      api("/api/admin/users"), api("/api/admin/invitations"), api("/api/admin/audit")]);
+  } catch (error) { return showPageError(error.message); }
+  if (location.hash !== "#/admin") return;
+  const userRow = (u) => `<tr class="${u.disabled_at ? "disabled" : ""}">
+      <td><b>${esc(u.email)}</b> ${u.is_admin ? `<span class="badge admin">admin</span>` : ""}
+        ${u.disabled_at ? `<span class="badge off" title="Désactivé le ${esc(shortDateTime(u.disabled_at))}">désactivé</span>` : ""}
+        ${u.has_own_key ? `<span class="badge" title="Utilise sa propre clé d'IA">clé perso</span>` : ""}
+        <div class="muted" style="font-size:12px">créé le ${esc(shortDate(u.created_at))} · dernière connexion : ${esc(shortDateTime(u.last_login_at))}</div></td>
+      <td data-label="Projets">${u.projects}</td><td data-label="Pages">${u.pages}</td><td data-label="IA auj.">${u.ia_today}</td><td data-label="Sessions">${u.sessions}</td>
+      <td><div class="actions">${u.id === state.me.id ? `<span class="muted" style="font-size:12px">toi</span>` : `
+        <button type="button" class="compact" data-reset-link="${u.id}">Lien de mot de passe</button>
+        ${u.disabled_at ? `<button type="button" class="compact" data-enable="${u.id}">Réactiver</button>`
+          : `<button type="button" class="compact danger" data-disable="${u.id}" data-email="${esc(u.email)}">Désactiver</button>`}`}
+      </div></td></tr>`;
+  const invitationRow = (i) => `<li>
       <span class="item-label">${esc(i.note || "Sans note")}
-        <span class="muted"> · créée le ${new Date(i.created_at).toLocaleDateString("fr-FR")}</span></span>
+        <span class="muted"> · créée le ${esc(shortDate(i.created_at))}</span></span>
       ${i.used_at ? `<span class="ok">✓ utilisée par ${esc(i.used_by_email || "un compte supprimé")}</span>`
         : new Date(i.expires_at) < new Date() ? `<span class="muted">expirée</span>`
-        : `<span class="muted">valable jusqu'au ${new Date(i.expires_at).toLocaleDateString("fr-FR")}</span>
-           <button class="remove" data-revoke="${i.id}" title="Annuler ce code" aria-label="Annuler">✕</button>`}</li>`).join("")
-    || `<li class="muted">Aucune invitation pour l'instant.</li>`;
+        : `<span class="muted">valable jusqu'au ${esc(shortDate(i.expires_at))}</span>
+           <button class="remove" data-revoke="${i.id}" title="Annuler ce code" aria-label="Annuler">✕</button>`}</li>`;
+  const eventRow = (a) => `<tr>
+      <td style="white-space:nowrap">${esc(shortDateTime(a.created_at))}</td>
+      <td>${esc(audit.labels[a.event] || a.event)}${a.detail ? `<div class="muted" style="font-size:12px">${esc(a.detail)}</div>` : ""}</td>
+      <td>${esc(a.user_email || "—")}${a.actor_email && a.actor_email !== a.user_email
+        ? `<div class="muted" style="font-size:12px">par ${esc(a.actor_email)}</div>` : ""}</td>
+      <td class="muted">${esc(a.ip || "")}</td></tr>`;
+  const active = users.filter((u) => !u.disabled_at).length;
+  $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col wide">
+    ${pageHead("Administration", `${users.length} compte(s), dont ${active} actif(s). Tu vois l'activité des comptes,
+      jamais le contenu de leurs projets.`)}
+    <section class="panel">
+      <h2>Comptes</h2>
+      <div class="table-scroll"><table class="admin cards">
+        <thead><tr><th>Compte</th><th>Projets</th><th>Pages</th><th title="Requêtes à l'IA aujourd'hui">IA auj.</th>
+          <th>Sessions</th><th></th></tr></thead>
+        <tbody>${users.map(userRow).join("")}</tbody></table></div>
+      <div id="admin-link"></div>
+    </section>
+    <section class="panel section-gap">
+      <h2>Invitations</h2>
+      <p class="muted" style="margin:0;font-size:13px">Un code par personne, à usage unique, valable 14 jours.
+        Il n'est affiché qu'une fois : copie-le et envoie-le.</p>
+      <div class="field-row">
+        <input id="invite-note" maxlength="200" placeholder="Pour qui ? (ex. : Cabinet Alami)">
+        <button type="button" class="primary" id="invite-create">Créer un code</button>
+      </div>
+      <div id="invite-new"></div>
+      <ul class="task-list">${invitations.map(invitationRow).join("") || `<li>${emptyState("Aucune invitation pour l'instant.")}</li>`}</ul>
+    </section>
+    <section class="panel section-gap">
+      <h2>Journal de sécurité <span class="muted" style="text-transform:none;letter-spacing:0">· 200 derniers événements, gardés un an</span></h2>
+      ${audit.events.length ? `<div class="table-scroll"><table class="admin">
+        <thead><tr><th>Date</th><th>Événement</th><th>Compte</th><th>Adresse IP</th></tr></thead>
+        <tbody>${audit.events.map(eventRow).join("")}</tbody></table></div>` : emptyState("Aucun événement pour l'instant.")}
+    </section></div></div>`;
+
+  $("#invite-create").onclick = async () => {
+    const note = $("#invite-note");
+    try {
+      const created = await api("/api/admin/invitations", {method: "POST", json: {note: note.value}});
+      await renderAdmin();
+      $("#invite-new").innerHTML = `<div class="invite-code"><span>${esc(created.code)}</span>
+        <button type="button" id="invite-copy">Copier</button></div>`;
+      $("#invite-copy").onclick = () => navigator.clipboard?.writeText(created.code).then(() => showNotice("Code copié."));
+    } catch (error) { showError(error.message); }
+  };
+  $("#main").onclick = async (e) => {
+    const data = e.target.dataset || {};
+    try {
+      if (data.revoke) {
+        if (!confirm("Annuler ce code d'invitation ?")) return;
+        await api(`/api/admin/invitations/${data.revoke}`, {method: "DELETE"});
+        return renderAdmin();
+      }
+      if (data.disable) {
+        if (!confirm(`Désactiver le compte ${data.email} ? Il sera déconnecté partout et ne pourra plus se connecter. `
+          + "Ses données sont gardées : tu pourras le réactiver.")) return;
+        await api(`/api/admin/users/${data.disable}/disable`, {method: "POST"});
+        showNotice("Compte désactivé.");
+        return renderAdmin();
+      }
+      if (data.enable) {
+        await api(`/api/admin/users/${data.enable}/enable`, {method: "POST"});
+        showNotice("Compte réactivé.");
+        return renderAdmin();
+      }
+      if (data.resetLink) {
+        const result = await api(`/api/admin/users/${data.resetLink}/reset-link`, {method: "POST"});
+        $("#admin-link").innerHTML = `<p style="font-size:13px;margin:12px 0 6px">Lien à transmettre à la personne, par
+          un canal sûr. Valable ${result.valid_hours} heure, une seule fois :</p>
+          <div class="invite-code link-code"><span>${esc(result.link)}</span>
+          <button type="button" id="link-copy">Copier</button></div>`;
+        $("#link-copy").onclick = () => navigator.clipboard?.writeText(result.link).then(() => showNotice("Lien copié."));
+      }
+    } catch (error) { showError(error.message); }
+  };
 }
-$("#invite-create").addEventListener("click", async () => {
-  const note = $("#invite-dialog form").elements.note;
-  try {
-    const created = await api("/api/admin/invitations", {method: "POST", json: {note: note.value}});
-    note.value = "";
-    $("#invite-new").innerHTML = `<div class="invite-code"><span>${esc(created.code)}</span>
-      <button type="button" id="invite-copy">Copier</button></div>`;
-    $("#invite-copy").onclick = () => navigator.clipboard?.writeText(created.code).then(() => showNotice("Code copié."));
-    renderInvites();
-  } catch (error) { showError(error.message); }
-});
-$("#invite-list").addEventListener("click", async (e) => {
-  const id = e.target.dataset?.revoke;
-  if (!id || !confirm("Annuler ce code d'invitation ?")) return;
-  try { await api(`/api/admin/invitations/${id}`, {method: "DELETE"}); } catch (error) { showError(error.message); }
-  renderInvites();
-});
-$("#invite-close").addEventListener("click", () => $("#invite-dialog").close());
 
 // --- Démarrage ---------------------------------------------------------------
 async function startApp() {

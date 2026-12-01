@@ -44,6 +44,16 @@ IDLE_SECONDS = 1.0
 REMINDER_CHECK_SECONDS = 600
 VEILLE_CHECK_SECONDS = 600
 ALERTS_CHECK_SECONDS = 600
+HOUSEKEEPING_SECONDS = 6 * 3600
+# Ménage : ce qui n'a plus de raison d'être gardé (durées annoncées dans la politique de confidentialité).
+HOUSEKEEPING = (
+    "DELETE FROM audit_log WHERE created_at < now() - interval '365 days'",
+    "DELETE FROM usage_events WHERE created_at < now() - interval '400 days'",
+    "DELETE FROM alert_emails WHERE received_at < now() - interval '365 days'",
+    "DELETE FROM jobs WHERE status IN ('done', 'failed') AND finished_at < now() - interval '30 days'",
+    "DELETE FROM sessions WHERE expires_at < now()",
+    "DELETE FROM password_resets WHERE expires_at < now() - interval '1 day'",
+)
 _COLUMNS = "id, user_id, project_id, kind, status, result, error, attempts, created_at, started_at, finished_at"
 
 
@@ -110,6 +120,7 @@ class Worker:
         self.generators = generators  # keys.GeneratorResolver
         self.fetcher_factory, self.sources_factory = fetcher_factory, sources_factory
         self.last_reminder_check = self.last_veille_check = self.last_alerts_check = 0.0
+        self.last_housekeeping = 0.0
 
     # --- Les traitements -------------------------------------------------------------
 
@@ -187,6 +198,15 @@ class Worker:
         scored = veille.match_user(connection, job["user_id"], actions.get_profile(connection, job["user_id"]),
                                    self.embedder_factory(), generator)
         return {"added": added, "scored": scored}
+
+    def housekeeping(self, connection: psycopg.Connection, force: bool = False) -> int:
+        """Efface les données périmées (journaux anciens, tâches terminées, sessions expirées…)."""
+        if not force and time.monotonic() - self.last_housekeeping < HOUSEKEEPING_SECONDS:
+            return 0
+        self.last_housekeeping = time.monotonic()
+        removed = sum(connection.execute(sql).rowcount for sql in HOUSEKEEPING)
+        connection.commit()
+        return removed
 
     def check_alerts(self, connection: psycopg.Connection) -> None:
         """Relève la boîte des alertes e-mail (si elle est configurée), puis trie pour les comptes concernés."""
@@ -267,6 +287,7 @@ class Worker:
                         if not self.run_once(connection):
                             self.check_veille(connection)
                             self.check_alerts(connection)
+                            self.housekeeping(connection)
                             self.check_reminders(connection)
                             stop.wait(IDLE_SECONDS)
             except psycopg.OperationalError as error:  # base arrêtée : on attend qu'elle revienne
