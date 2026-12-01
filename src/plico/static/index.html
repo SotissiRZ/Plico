@@ -37,7 +37,8 @@
   .auth-card { width: min(400px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
                padding: 24px; display: flex; flex-direction: column; gap: 16px; }
   .auth-card form { display: flex; flex-direction: column; gap: 12px; }
-  .auth-card .seg { align-self: flex-start; }
+  .auth-card .seg { display: flex; align-self: stretch; }
+  .auth-card .seg button { flex: 1; padding: 9px 12px; }
   .account-box { margin-top: auto; border-top: 1px solid var(--line); padding-top: 10px; display: flex;
                  flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
   .account-box .who { flex: 1 1 100%; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1908,6 +1909,8 @@ function setAuthMode(mode) {
   form.elements.password.autocomplete = mode === "signup" ? "new-password" : "current-password";
   $("#auth-submit").textContent = mode === "signup" ? "Créer mon compte" : "Se connecter";
   $("#auth-error").hidden = true;
+  // Le premier compte a pu être créé entre-temps (create-admin) : on revérifie.
+  api("/api/auth/status").then((s) => { $("#auth-first").hidden = s.has_users; }).catch(() => {});
 }
 $("#auth").querySelectorAll("[data-auth]").forEach((b) => b.addEventListener("click", () => setAuthMode(b.dataset.auth)));
 
