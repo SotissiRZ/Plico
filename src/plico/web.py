@@ -13,19 +13,19 @@ import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from google.genai import errors as genai_errors
 from pydantic import BaseModel, Field
 
 from plico import db as store
-from plico.answer import Generator, GeminiGenerator
+from plico.answer import Generator
 from plico.conversation import answer_in_conversation, history_from_messages
 from plico.config import Settings, load_settings
-from plico.embeddings import Embedder, GeminiEmbedder
+from plico.embeddings import Embedder
 from plico.errors import AppError, explain
 from plico.fiche import LABELS, build_fiche
 from plico.ingest import ingest_pdf
 from plico.retrieve import hybrid_search
-from plico.retry import NETWORK_ERRORS
+from plico.providers import make_embedder, make_generator
+from plico.providers.base import ProviderError
 
 log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -113,9 +113,7 @@ def create_app(
         # Créé à la première utilisation : l'interface s'ouvre même sans clé API.
         if models["embedder"] is None:
             try:
-                models["embedder"] = GeminiEmbedder(
-                    settings.gemini_api_key, settings.embedding_model, settings.embedding_dim
-                )
+                models["embedder"] = make_embedder(settings)
             except ValueError as error:
                 raise HTTPException(400, str(error)) from error
         return models["embedder"]
@@ -123,12 +121,15 @@ def create_app(
     def get_generator() -> Generator:
         if models["generator"] is None:
             try:
-                models["generator"] = GeminiGenerator(
-                    settings.gemini_api_key, settings.generation_model, settings.fallback_model
-                )
+                models["generator"] = make_generator(settings)
             except ValueError as error:
                 raise HTTPException(400, str(error)) from error
         return models["generator"]
+
+    def checked_embedder(connection=Depends(db), embedder=Depends(get_embedder)) -> Embedder:
+        """L'embedder, s'il est bien celui qui a indexé la base (sinon : erreur 409 claire)."""
+        store.check_index(connection, embedder.name, embedder.dimension)
+        return embedder
 
     def project_or_404(project_id: int, connection=Depends(db)) -> dict:
         project = store.get_project(connection, project_id)
@@ -153,8 +154,8 @@ def create_app(
         log.warning("%s : %s", type(error).__name__, error)
         return JSONResponse({"detail": str(app_error)}, app_error.status)
 
-    # Erreurs prévues : métier, base de données arrêtée, Gemini (quota, clé, panne, réseau).
-    for error_class in (AppError, psycopg.OperationalError, genai_errors.APIError, *NETWORK_ERRORS):
+    # Erreurs prévues : métier, base de données arrêtée, fournisseur d'IA (quota, clé, panne…).
+    for error_class in (AppError, psycopg.OperationalError, ProviderError):
         app.add_exception_handler(error_class, known_error)
 
     @app.exception_handler(RequestValidationError)
@@ -290,7 +291,7 @@ def create_app(
         request: SearchRequest,
         project=Depends(project_or_404),
         connection=Depends(db),
-        embedder=Depends(get_embedder),
+        embedder=Depends(checked_embedder),
     ):
         # Recherche brute, sans IA : chaque question est prise telle quelle.
         conversation_messages(project, request.conversation_id, connection)
@@ -306,7 +307,7 @@ def create_app(
         request: SearchRequest,
         project=Depends(project_or_404),
         connection=Depends(db),
-        embedder=Depends(get_embedder),
+        embedder=Depends(checked_embedder),
         generator=Depends(get_generator),
     ):
         messages = conversation_messages(project, request.conversation_id, connection)
@@ -334,7 +335,7 @@ def create_app(
     def generate_fiche(
         project=Depends(project_or_404),
         connection=Depends(db),
-        embedder=Depends(get_embedder),
+        embedder=Depends(checked_embedder),
         generator=Depends(get_generator),
     ) -> dict:
         # Synchrone (10 à 30 s) : un traitement en arrière-plan viendra avec la mise en ligne.

@@ -20,6 +20,9 @@ DIM = 256
 class HashEmbedder:
     """Faux embedder local : permet de tester sans clé API ni réseau."""
 
+    name = "test/hash"
+    dimension = DIM
+
     def embed_query(self, text):
         vector = [0.0] * DIM
         for word in re.findall(r"\w+", text.lower()):
@@ -111,7 +114,7 @@ needs_db = pytest.mark.skipif("TEST_DATABASE_URL" not in os.environ, reason="Pos
 def fresh_db():
     """Base de test vide, au schéma courant. Supprime TOUTES les tables de TEST_DATABASE_URL."""
     connection = connect(os.environ["TEST_DATABASE_URL"])
-    connection.execute("DROP TABLE IF EXISTS fiches, messages, conversations, chunks, documents, projects, schema_migrations")
+    connection.execute("DROP TABLE IF EXISTS index_info, fiches, messages, conversations, chunks, documents, projects, schema_migrations")
     connection.commit()
     init_schema(connection, DIM)
     return connection
@@ -152,7 +155,7 @@ def test_hybrid_search_reingest_and_project_isolation(sample_pdf):
 @needs_db
 def test_migration_moves_old_documents_into_a_project():
     with connect(os.environ["TEST_DATABASE_URL"]) as connection:
-        connection.execute("DROP TABLE IF EXISTS fiches, messages, conversations, chunks, documents, projects, schema_migrations")
+        connection.execute("DROP TABLE IF EXISTS index_info, fiches, messages, conversations, chunks, documents, projects, schema_migrations")
         # Schéma d'avant les projets, avec un document déjà indexé.
         connection.execute(_migration_1(DIM))
         connection.execute(
@@ -160,7 +163,7 @@ def test_migration_moves_old_documents_into_a_project():
         )
         connection.commit()
 
-        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5]
+        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5, 6]
         projects = list_projects(connection)
         assert [p["name"] for p in projects] == ["Documents importés"]
         assert projects[0]["document_count"] == 1
@@ -234,7 +237,8 @@ def web_client(tmp_path, generator=None, with_fakes=True):
     from plico.web import create_app
 
     fresh_db().close()
-    settings = Settings(os.environ["TEST_DATABASE_URL"], "", "fake", DIM, "fake")
+    settings = Settings(os.environ["TEST_DATABASE_URL"], llm_model="fake", llm_api_key="",
+                        embedding_model="gemini-embedding-001", embedding_dim=DIM)
     pdf_dir = tmp_path / "pdfs"
     if not with_fakes:
         return TestClient(create_app(settings, pdf_dir=pdf_dir)), pdf_dir
@@ -332,50 +336,141 @@ def test_web_without_api_key_reports_clear_error(tmp_path):
     assert "GEMINI_API_KEY" in response.json()["detail"]
 
 
-def _fake_generator(behaviour, calls):
-    from types import SimpleNamespace
+class FakeModel:
+    """Un modèle d'un fournisseur quelconque : renvoie un texte ou lève l'erreur prévue."""
 
-    from plico.answer import GeminiGenerator
+    provider = "test"
+    context_tokens = 100_000
 
-    def generate_content(model, contents, config):
-        calls.append(model)
-        result = behaviour[model]
-        if isinstance(result, Exception):
-            raise result
-        return SimpleNamespace(text=result)
+    def __init__(self, name, outcome, calls):
+        self.name, self.outcome, self.calls = name, outcome, calls
 
-    generator = GeminiGenerator("fausse-cle", "principal", "secours")
-    generator.client = SimpleNamespace(models=SimpleNamespace(generate_content=generate_content))
-    return generator
+    def generate(self, system, prompt, schema=None):
+        self.calls.append(self.name)
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
 
 
 def test_generator_falls_back_and_skips_overloaded_primary(monkeypatch):
-    from google.genai import errors
-
     from plico import retry
+    from plico.providers.base import TemporaryError
+    from plico.providers.chain import ModelChain
 
     monkeypatch.setattr(retry.time, "sleep", lambda _seconds: None)
     calls = []
-    overloaded = errors.ServerError(503, {"error": {"message": "high demand"}})
-    generator = _fake_generator({"principal": overloaded, "secours": " Réponse [1] "}, calls)
-
-    assert generator.generate("système", "prompt") == "Réponse [1]"
+    chain = ModelChain([FakeModel("principal", TemporaryError("surchargé", "test"), calls),
+                        FakeModel("secours", "Réponse [1]", calls)])
+    assert chain.generate("système", "prompt") == "Réponse [1]"
     assert calls == ["principal", "secours"]
     # Question suivante : le principal vient d'échouer, on va directement au secours.
-    generator.generate("système", "prompt")
+    chain.generate("système", "prompt")
     assert calls == ["principal", "secours", "secours"]
+    assert chain.context_tokens == 100_000
 
 
-def test_generator_reports_unavailable_when_all_models_time_out(monkeypatch):
+def test_generator_reports_unavailable_when_all_models_fail(monkeypatch):
     from plico import retry
     from plico.answer import GenerationUnavailable
+    from plico.providers.base import TemporaryError
+    from plico.providers.chain import ModelChain
 
     monkeypatch.setattr(retry.time, "sleep", lambda _seconds: None)
-    # Le type exact levé par le SDK installé (httpx2 pour google-genai 3.x).
-    timeout = retry.TIMEOUT_ERRORS[-1]("trop long")
-    generator = _fake_generator({"principal": timeout, "secours": timeout}, [])
+    calls = []
+    down = TemporaryError("délai dépassé", "test")
+    chain = ModelChain([FakeModel("principal", down, calls), FakeModel("secours", down, calls)])
     with pytest.raises(GenerationUnavailable):
-        generator.generate("système", "prompt")
+        chain.generate("système", "prompt")
+    assert calls == ["principal", "secours", "secours"]  # le dernier modèle a droit à 2 essais
+
+
+def test_gemini_errors_are_translated_into_common_errors():
+    import httpx2
+    from google.genai import errors as genai_errors
+
+    from plico.providers.base import AuthError, QuotaError, RequestError, TemporaryError
+    from plico.providers.gemini import translate_error
+
+    quota = translate_error(genai_errors.ClientError(429, {"error": {"message": "quota", "details": [
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "59s"}]}}))
+    assert isinstance(quota, QuotaError) and quota.retry_after == 59
+    assert isinstance(translate_error(genai_errors.ServerError(503, {"error": {"message": "x"}})), TemporaryError)
+    assert isinstance(translate_error(genai_errors.ClientError(
+        400, {"error": {"message": "API key not valid."}})), AuthError)
+    assert isinstance(translate_error(genai_errors.ClientError(404, {"error": {"message": "no"}})), RequestError)
+    assert isinstance(translate_error(httpx2.ConnectTimeout("lent")), TemporaryError)
+    bug = ZeroDivisionError()
+    assert translate_error(bug) is bug
+
+
+def test_openai_compatible_adapter_without_network():
+    """Même adaptateur pour OpenAI, xAI, Mistral, Ollama… : testé avec un faux serveur."""
+    import json
+
+    import httpx
+
+    from plico.providers.base import AuthError, QuotaError
+    from plico.providers.openai_compat import OpenAICompatClient, OpenAICompatEmbedder, OpenAICompatModel
+
+    requests = []
+
+    def server(request):
+        body = json.loads(request.content)
+        requests.append((request.url.path, body))
+        if request.headers.get("authorization") == "Bearer mauvaise":
+            return httpx.Response(401, json={"error": {"message": "invalid key"}})
+        if request.url.path.endswith("/embeddings"):
+            if body["model"] == "limite":
+                return httpx.Response(429, headers={"retry-after": "120"}, json={"error": {"message": "rate"}})
+            return httpx.Response(200, json={"data": [
+                {"index": i, "embedding": [3.0, 4.0]} for i, _ in enumerate(body["input"])]})
+        if body.get("response_format", {}).get("type") == "json_schema":
+            return httpx.Response(400, json={"error": {"message": "json_schema is not supported"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '  {"objet": null} '}}]})
+
+    transport = httpx.MockTransport(server)
+    client = OpenAICompatClient("xai", "https://api.example/v1", "bonne", transport=transport)
+    model = OpenAICompatModel(client, "modele-test")
+    from plico.fiche import Fiche
+
+    # Schéma strict refusé : l'adaptateur repasse en JSON simple avec le schéma dans les consignes.
+    assert model.generate("consignes", "texte", schema=Fiche) == '{"objet": null}'
+    assert requests[-1][1]["response_format"] == {"type": "json_object"}
+    assert "schéma" in requests[-1][1]["messages"][0]["content"]
+    assert model.context_tokens == 128_000
+
+    embedder = OpenAICompatEmbedder(client, "emb", 2, send_dimensions=False)
+    assert embedder.embed_queries(["a", "b"]) == [[0.6, 0.8], [0.6, 0.8]]  # normalisés
+    assert embedder.name == "xai/emb"
+
+    with pytest.raises(QuotaError) as error:  # 120 s > 90 s : quota du jour, pas de relance
+        OpenAICompatEmbedder(client, "limite", 2).embed_query("a")
+    assert error.value.retry_after == 120
+    with pytest.raises(AuthError):
+        OpenAICompatModel(OpenAICompatClient("xai", "https://api.example/v1", "mauvaise",
+                                             transport=transport), "m").generate("s", "p")
+
+
+def test_settings_choose_provider_from_env(monkeypatch):
+    from plico.config import load_settings
+    from plico.providers import make_generator
+
+    for name in ["LLM_PROVIDER", "LLM_MODEL", "LLM_FALLBACK_MODEL", "LLM_API_KEY", "LLM_BASE_URL",
+                 "GENERATION_MODEL", "GENERATION_FALLBACK_MODEL", "XAI_API_KEY"]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("plico.config.load_dotenv", lambda: None)
+    monkeypatch.setenv("LLM_PROVIDER", "xai")
+    monkeypatch.setenv("LLM_MODEL", "grok-test")
+    monkeypatch.setenv("XAI_API_KEY", "cle-xai")
+    settings = load_settings()
+    assert (settings.llm_base_url, settings.llm_api_key, settings.llm_fallback_model) == (
+        "https://api.x.ai/v1", "cle-xai", "")
+    chain = make_generator(settings)
+    assert chain.description == "xai/grok-test"
+
+    monkeypatch.setenv("LLM_PROVIDER", "inconnu")
+    with pytest.raises(ValueError, match="inconnu"):
+        load_settings()
 
 
 # --- Vérification des chiffres et dates --------------------------------------
@@ -422,10 +517,9 @@ def test_verify_ignores_citation_markers_and_reads_trailing_citation():
 
 # --- Gestion des erreurs -----------------------------------------------------------
 
-import httpx2
 import psycopg
 import pytesseract
-from google.genai import errors as genai_errors
+from plico.providers.base import AuthError, QuotaError, RequestError, TemporaryError
 
 from plico import pdf as pdf_module
 from plico.errors import InvalidDocument, ServiceUnavailable, explain
@@ -481,10 +575,11 @@ def test_read_pdf_rejects_bad_files_with_clear_messages(tmp_path):
 
 def test_explain_translates_technical_errors():
     cases = [
-        (genai_errors.ClientError(429, {"error": {"message": "quota"}}), 503, "Quota"),
-        (genai_errors.ClientError(400, {"error": {"message": "API key not valid."}}), 502, "clé"),
-        (genai_errors.ServerError(503, {"error": {"message": "overloaded"}}), 503, "surchargé"),
-        (httpx2.ConnectError("refused"), 503, "connexion internet"),
+        (QuotaError("quota", "xai", retry_after=30), 503, "quota. Attends une minute"),
+        (QuotaError("quota", "gemini", retry_after=25724), 503, "quota pour aujourd'hui"),
+        (AuthError("refusée", "mistral"), 502, "clé API"),
+        (TemporaryError("panne", "openai"), 503, "surchargé ou injoignable"),
+        (RequestError("modèle inconnu", "ollama"), 502, "a refusé la requête"),
         (psycopg.OperationalError("refused"), 503, "base de données"),
     ]
     for error, status, words in cases:
@@ -509,19 +604,19 @@ def test_web_turns_every_error_into_a_readable_message(sample_pdf, tmp_path, mon
     from plico.config import Settings
 
     def client_with(generator, database_url=os.environ["TEST_DATABASE_URL"]):
-        settings = Settings(database_url, "", "fake", DIM, "fake")
+        settings = Settings(database_url, embedding_dim=DIM)
         app = web.create_app(settings, HashEmbedder(), generator, tmp_path / "pdfs")
         return TestClient(app, raise_server_exceptions=False)
 
     fresh_db().close()
-    quota = client_with(FailingGenerator(genai_errors.ClientError(429, {"error": {"message": "q"}})))
+    quota = client_with(FailingGenerator(QuotaError("q", "test", retry_after=20)))
     pid = quota.post("/api/projects", json={"name": "Erreurs"}).json()["id"]
     with sample_pdf.open("rb") as f:
         quota.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f, "application/pdf")})
 
     question = {"query": "caution provisoire"}
     response = quota.post(f"/api/projects/{pid}/ask", json=question)
-    assert response.status_code == 503 and "Quota" in response.json()["detail"]
+    assert response.status_code == 503 and "quota" in response.json()["detail"]
 
     # Un bug : message générique avec une référence, jamais la trace interne.
     bug = client_with(FailingGenerator(ZeroDivisionError("division par zéro")))
@@ -707,7 +802,13 @@ def test_fiche_is_extracted_validated_and_verified(sample_pdf):
         assert fields["estimation"] is None and fields["lots"] == []
         assert fields["secteur"]["valeur"] == "public" and fields["contact"] is None
         assert fields["pieces_exigees"][0]["status"] == "ok"
-        assert len(fiche["sources"]) == 3
+        assert fiche["method"] == "integrale" and fiche["passages_read"] == 3
+        assert [s["number"] for s in fiche["sources"]] == [1, 2, 3]  # seuls les passages cités
+
+        # Fenêtre trop petite pour tout lire : retour à la recherche par champ.
+        small = FicheGenerator()
+        small.context_tokens = 1_000
+        assert build_fiche(connection, project["id"], embedder, small)["method"] == "recherche"
 
         wrong = build_fiche(connection, project["id"], embedder, FicheGenerator("30 000 dirhams"))
         assert wrong["fields"]["caution_provisoire"]["status"] == "warn"
@@ -771,12 +872,11 @@ def test_retry_waits_the_delay_requested_by_the_server(monkeypatch):
     from plico import retry
 
     def quota(delay):
-        return genai_errors.ClientError(429, {"error": {"code": 429, "message": "quota", "details": [
-            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}]}})
+        return QuotaError("quota", "test", retry_after=delay)
 
     slept = []
     monkeypatch.setattr(retry.time, "sleep", slept.append)
-    attempts = iter([quota("59s"), "ok"])
+    attempts = iter([quota(59), "ok"])
 
     def call():
         outcome = next(attempts)
@@ -788,8 +888,39 @@ def test_retry_waits_the_delay_requested_by_the_server(monkeypatch):
     assert slept == [60.0]  # quota par minute : on attend le délai indiqué (+1 s)
 
     def daily():
-        raise quota("25724s")  # quota de la journée : inutile d'attendre 7 heures
+        raise quota(25724)  # quota de la journée : inutile d'attendre 7 heures
 
-    with pytest.raises(genai_errors.ClientError):
+    with pytest.raises(QuotaError):
         retry.with_retry(daily)
     assert slept == [60.0]
+
+
+@needs_db
+def test_changing_embedding_model_requires_reindex(sample_pdf):
+    from plico.db import IndexMismatch, check_index
+    from plico.ingest import reindex
+
+    class SmallEmbedder(HashEmbedder):
+        """Un autre modèle d'embeddings, avec une autre dimension."""
+
+        name, dimension = "test/petit", 64
+
+        def embed_query(self, text):
+            return normalize(HashEmbedder.embed_query(self, text)[:64])
+
+    with fresh_db() as connection:
+        project = create_project(connection, name="Index")
+        ingest_pdf(connection, sample_pdf, HashEmbedder(), project["id"])
+        check_index(connection, "test/hash", DIM)  # même modèle : accepté
+
+        other = SmallEmbedder()
+        with pytest.raises(IndexMismatch, match="reindex"):
+            check_index(connection, other.name, other.dimension)
+        with pytest.raises(IndexMismatch):  # pas d'import avec un autre modèle non plus
+            ingest_pdf(connection, sample_pdf, other, project["id"])
+
+        assert reindex(connection, other) == 3
+        check_index(connection, other.name, other.dimension)  # le nouveau modèle est accepté
+        query = "Quel est le montant de la caution provisoire ?"
+        results = hybrid_search(connection, query, other.embed_query(query), project_id=project["id"])
+        assert results[0].page == 2

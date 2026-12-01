@@ -80,3 +80,17 @@ def hybrid_search(
         },
     ).fetchall()
     return [SearchResult(*row[:4], float(row[4]), row[5]) for row in rows]
+
+
+def project_passages(connection: psycopg.Connection, project_id: int) -> list[SearchResult]:
+    """Tout le dossier d'un projet, document par document et page par page."""
+    rows = connection.execute(
+        """
+        SELECT d.filename, c.page, c.section, c.content, 1.0::float8, c.document_id
+        FROM chunks c JOIN documents d ON d.id = c.document_id
+        WHERE d.project_id = %s
+        ORDER BY d.filename, c.page, c.chunk_index
+        """,
+        (project_id,),
+    ).fetchall()
+    return [SearchResult(*row) for row in rows]

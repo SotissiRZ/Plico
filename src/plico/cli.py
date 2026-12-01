@@ -2,16 +2,16 @@ import argparse
 import logging
 from pathlib import Path
 
-from plico.answer import GeminiGenerator, answer_question
+from plico.answer import answer_question
 from plico.config import load_settings
 from plico.conversation import HISTORY_TURNS, answer_in_conversation
 from plico.db import (
-    ROLES, connect, create_project, get_project, init_schema, list_projects, save_fiche,
+    ROLES, check_index, connect, create_project, get_project, init_schema, list_projects, save_fiche,
 )
-from plico.embeddings import GeminiEmbedder
 from plico.errors import AppError, explain
 from plico.fiche import build_fiche, fiche_as_text
-from plico.ingest import ingest_pdf
+from plico.ingest import ingest_pdf, reindex
+from plico.providers import make_embedder, make_generator
 from plico.retrieve import hybrid_search
 from plico.verify import STATUS_LABELS
 
@@ -109,6 +109,7 @@ def run() -> None:
     chat = commands.add_parser("chat", help="Conversation : enchaîne les questions sur un projet")
     chat.add_argument("--project", type=int, required=True)
     chat.add_argument("-k", type=int, default=8)
+    commands.add_parser("reindex", help="Refait l'index avec le modèle d'embeddings configuré")
     fiche = commands.add_parser("fiche", help="Génère la fiche de synthèse d'un projet")
     fiche.add_argument("--project", type=int, required=True)
     serve = commands.add_parser("serve", help="Lance l'interface web")
@@ -129,7 +130,17 @@ def run() -> None:
         uvicorn.run(create_app(), host=args.host, port=args.port)
         return
 
-    settings = load_settings()
+    try:
+        settings = load_settings()
+    except ValueError as error:  # fournisseur inconnu, nombre mal écrit…
+        raise AppError(str(error)) from error
+
+    def build_generator():
+        try:
+            return make_generator(settings)
+        except ValueError as error:  # clé ou modèle manquant
+            raise AppError(str(error)) from error
+
     with connect(settings.database_url) as connection:
         if args.command == "init-db":
             applied = init_schema(connection, settings.embedding_dim)
@@ -148,14 +159,19 @@ def run() -> None:
             print(f"Projet {project['id']} créé : {project['name']}")
             return
 
-        if args.project is not None and get_project(connection, args.project) is None:
+        project_id = getattr(args, "project", None)
+        if project_id is not None and get_project(connection, project_id) is None:
             raise AppError(f"Projet {args.project} introuvable : liste-les avec « projects ».")
         try:
-            embedder = GeminiEmbedder(
-                settings.gemini_api_key, settings.embedding_model, settings.embedding_dim
-            )
+            embedder = make_embedder(settings)
         except ValueError as error:  # clé absente
             raise AppError(str(error)) from error
+        if args.command == "reindex":
+            print(f"Ré-indexation avec {embedder.name} ({embedder.dimension} dimensions)…")
+            print(f"{reindex(connection, embedder)} morceaux ré-indexés.")
+            return
+        if args.command != "ingest":  # l'import vérifie lui-même
+            check_index(connection, embedder.name, embedder.dimension)
         if args.command == "ingest":
             failures = 0
             for path in pdf_paths(args.paths):
@@ -174,22 +190,16 @@ def run() -> None:
             if failures:
                 raise SystemExit(f"{failures} fichier(s) non indexé(s).")
         elif args.command == "ask":
-            generator = GeminiGenerator(
-                settings.gemini_api_key, settings.generation_model, settings.fallback_model
-            )
+            generator = build_generator()
             print_answer(answer_question(
                 connection, args.question, embedder, generator,
                 args.k, args.document_id, args.project,
             ))
         elif args.command == "chat":
-            generator = GeminiGenerator(
-                settings.gemini_api_key, settings.generation_model, settings.fallback_model
-            )
+            generator = build_generator()
             chat_loop(connection, embedder, generator, args.project, args.k)
         elif args.command == "fiche":
-            generator = GeminiGenerator(
-                settings.gemini_api_key, settings.generation_model, settings.fallback_model
-            )
+            generator = build_generator()
             built = build_fiche(connection, args.project, embedder, generator)
             save_fiche(connection, args.project, built)
             print(fiche_as_text(built, get_project(connection, args.project)["market_type"]))

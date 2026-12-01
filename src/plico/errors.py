@@ -2,12 +2,14 @@
 
 Principe : le code métier lève des erreurs précises (AppError et ses sous-classes) ou
 laisse passer celles des bibliothèques ; `explain` les traduit en un seul endroit, pour
-l'interface web comme pour la ligne de commande.
+l'interface web comme pour la ligne de commande. Les erreurs des fournisseurs d'IA arrivent
+déjà traduites en erreurs communes (plico/providers/base.py) : aucun fournisseur n'est cité ici.
 """
 import psycopg
-from google.genai import errors as genai_errors
 
-from plico.retry import NETWORK_ERRORS, TIMEOUT_ERRORS
+from plico.providers.base import AuthError, ProviderError, QuotaError, RequestError, TemporaryError
+
+DAILY_QUOTA_SECONDS = 90  # au-delà, le quota épuisé est celui de la journée
 
 
 class AppError(Exception):
@@ -28,7 +30,7 @@ class InvalidDocument(AppError):
 
 
 class ServiceUnavailable(AppError):
-    """Un service extérieur (Gemini, base de données) ne répond pas : réessayer plus tard."""
+    """Un service extérieur (IA, base de données) ne répond pas : réessayer plus tard."""
 
     status = 503
 
@@ -42,24 +44,24 @@ def explain(error: Exception) -> AppError | None:
             "La base de données ne répond pas. Vérifie qu'elle est lancée "
             "(docker compose up -d)."
         )
-    if isinstance(error, genai_errors.APIError):
-        message = str(error.message or "")
-        if error.code in (401, 403) or "API key" in message:
-            return AppError(
-                "La clé Gemini est refusée : vérifie GEMINI_API_KEY dans le fichier .env.", 502
-            )
-        if error.code == 429:
+    if isinstance(error, ProviderError):
+        who = f"Le service d'IA ({error.provider})"
+        if isinstance(error, QuotaError):
+            if error.retry_after and error.retry_after > DAILY_QUOTA_SECONDS:
+                return ServiceUnavailable(
+                    f"{who} a atteint son quota pour aujourd'hui. Réessaie plus tard, "
+                    "ou passe à un forfait supérieur ou à un autre fournisseur dans .env."
+                )
             return ServiceUnavailable(
-                "Quota Gemini atteint. Attends une minute avant de réessayer, "
+                f"{who} a atteint son quota. Attends une minute avant de réessayer, "
                 "ou vérifie les limites de ton compte."
             )
-        if error.code >= 500:
+        if isinstance(error, TemporaryError):
             return ServiceUnavailable(
-                "Gemini est surchargé ou en panne. Réessaie dans quelques instants."
+                f"{who} est surchargé ou injoignable ({error}). Réessaie dans quelques instants."
             )
-        return AppError(f"Gemini a refusé la requête ({error.code}) : {message}", 502)
-    if isinstance(error, TIMEOUT_ERRORS):
-        return ServiceUnavailable("Gemini met trop de temps à répondre. Réessaie dans un instant.")
-    if isinstance(error, NETWORK_ERRORS):
-        return ServiceUnavailable("Impossible de joindre Gemini : vérifie la connexion internet.")
+        if isinstance(error, AuthError):
+            return AppError(f"{who} refuse la clé API : vérifie la clé dans le fichier .env.", 502)
+        if isinstance(error, RequestError):
+            return AppError(f"{who} a refusé la requête : {error}", 502)
     return None

@@ -786,8 +786,9 @@ async function showFicheProgress(projectId) {
   if (!onFiche(projectId)) return;
   $("#fiche").innerHTML = `<div class="panel"><span class="spinner"></span>Lecture du dossier et rédaction de la fiche…
     <span class="elapsed muted"></span>
-    <p class="muted" style="margin:8px 0 0;font-size:14px">Plico cherche chaque information dans les documents,
-    puis vérifie les chiffres et les dates dans les sources citées.</p></div>`;
+    <p class="muted" style="margin:8px 0 0;font-size:14px">Le modèle lit le dossier en entier (ou, s'il est très
+    volumineux, les passages les plus pertinents), puis Plico vérifie les chiffres et les dates dans les sources citées.
+    Compte de quelques secondes à une minute selon la taille du dossier.</p></div>`;
   const started = Date.now();
   const timer = setInterval(() => {
     const el = $("#fiche .elapsed");
@@ -920,7 +921,14 @@ function drawFiche() {
     ${(f[key] || []).length ? itemList(f[key]) : `<p class="muted" style="margin:0">Non trouvé dans les documents.</p>`}</section>`;
   const attention = f.points_attention || [];
   const documentCount = fiche.document_ids.length;
+  // Lecture intégrale : tout le dossier a été lu. Sinon (dossier trop gros pour le modèle),
+  // seuls les passages les plus pertinents l'ont été : « Non trouvé » n'est pas une preuve.
+  const fullRead = fiche.method === "integrale";
+  const read = fiche.passages_read ?? fiche.sources.length;
   $("#fiche").innerHTML = `
+    ${fullRead ? "" : `<div class="notice">Dossier trop volumineux pour être lu en entier par le modèle :
+      la fiche s'appuie sur les ${read} passages les plus pertinents. « Non trouvé » ne prouve pas
+      l'absence ; pose la question dans l'onglet Questions pour vérifier.</div>`}
     ${fiche.stale ? `<div class="notice warn">Des documents ont été ajoutés ou retirés depuis cette fiche.
       <button data-act="regen">Mettre à jour la fiche</button></div>` : ""}
     ${applied.length ? `<div class="notice ok">✓ Ajouté au projet depuis la fiche : ${esc(applied.join(", "))}.</div>` : ""}
@@ -936,8 +944,10 @@ function drawFiche() {
       ${itemList(attention)}</section>` : ""}
     <details class="sources fiche-foot">
       <summary><span class="label">${esc(state.meta.market_types[type])} · générée le ${esc(formatDate(fiche.generated_at))}
-        à partir de ${documentCount} document${documentCount > 1 ? "s" : ""} · ${fiche.sources.length} passages lus</span></summary>
-      ${fiche.sources.map((s, i) => sourceCard(s, i + 1, false)).join("")}
+        à partir de ${documentCount} document${documentCount > 1 ? "s" : ""} ·
+        ${fullRead ? `lecture intégrale (${read} passages)` : `${read} passages les plus pertinents`}
+        · voir les ${fiche.sources.length} passages cités</span></summary>
+      ${fiche.sources.map((s, i) => sourceCard(s, s.number ?? i + 1, true)).join("")}
     </details>`;
 }
 

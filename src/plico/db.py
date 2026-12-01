@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from plico.chunking import Chunk
+from plico.errors import AppError
 
 # Un projet = un appel d'offres, vu du côté de celui qui y répond ou de celui qui le publie.
 ROLES = {
@@ -139,6 +140,20 @@ ALTER TABLE projects ADD COLUMN market_type TEXT CHECK (market_type IN ('public'
 """
 
 
+MIGRATION_6_INDEX_AND_READING = """
+-- Le modèle d'embeddings qui a indexé la base : des vecteurs de deux modèles différents ne
+-- sont pas comparables, on refuse donc de chercher avec un autre modèle (voir `reindex`).
+CREATE TABLE index_info (
+    id INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    embedding_model TEXT NOT NULL,
+    dimension INT NOT NULL
+);
+-- Fiche : lecture intégrale du dossier ou passages les plus pertinents, et combien.
+ALTER TABLE fiches ADD COLUMN method TEXT NOT NULL DEFAULT 'recherche';
+ALTER TABLE fiches ADD COLUMN passages_read INT;
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -147,6 +162,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (3, MIGRATION_3_CONVERSATIONS),
         (4, MIGRATION_4_FICHES),
         (5, MIGRATION_5_MARKET_TYPE),
+        (6, MIGRATION_6_INDEX_AND_READING),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("
@@ -395,11 +411,14 @@ def save_fiche(connection: psycopg.Connection, project_id: int, fiche: dict) -> 
     document_ids = [d["id"] for d in list_documents(connection, project_id)]
     connection.execute(
         """
-        INSERT INTO fiches (project_id, fields, sources, document_ids) VALUES (%s, %s, %s, %s)
+        INSERT INTO fiches (project_id, fields, sources, document_ids, method, passages_read)
+        VALUES (%s, %s, %s, %s, %s, %s)
         ON CONFLICT (project_id) DO UPDATE SET fields = EXCLUDED.fields,
-            sources = EXCLUDED.sources, document_ids = EXCLUDED.document_ids, generated_at = now()
+            sources = EXCLUDED.sources, document_ids = EXCLUDED.document_ids,
+            method = EXCLUDED.method, passages_read = EXCLUDED.passages_read, generated_at = now()
         """,
-        (project_id, Jsonb(fiche["fields"]), Jsonb(fiche["sources"]), document_ids),
+        (project_id, Jsonb(fiche["fields"]), Jsonb(fiche["sources"]), document_ids,
+         fiche["method"], fiche["passages_read"]),
     )
     connection.commit()
     return get_fiche(connection, project_id)
@@ -409,10 +428,80 @@ def get_fiche(connection: psycopg.Connection, project_id: int) -> dict | None:
     """La fiche, et `stale` = des documents ont changé depuis sa génération."""
     with connection.cursor(row_factory=dict_row) as cursor:
         fiche = cursor.execute(
-            "SELECT fields, sources, document_ids, generated_at FROM fiches WHERE project_id = %s",
+            "SELECT fields, sources, document_ids, method, passages_read, generated_at "
+            "FROM fiches WHERE project_id = %s",
             (project_id,),
         ).fetchone()
     if fiche is not None:
         current = sorted(d["id"] for d in list_documents(connection, project_id))
         fiche["stale"] = sorted(fiche["document_ids"]) != current
     return fiche
+
+
+# --- Modèle d'embeddings de l'index ---------------------------------------------------
+
+class IndexMismatch(AppError):
+    status = 409
+
+
+def check_index(connection: psycopg.Connection, embedder_name: str, dimension: int) -> None:
+    """Refuse d'utiliser un autre modèle d'embeddings que celui qui a indexé la base.
+
+    Première utilisation : on enregistre le modèle courant (une base déjà indexée l'a été
+    avec le modèle configuré jusqu'ici).
+    """
+    row = connection.execute("SELECT embedding_model, dimension FROM index_info").fetchone()
+    if row is None:
+        connection.execute(
+            "INSERT INTO index_info (embedding_model, dimension) VALUES (%s, %s)",
+            (embedder_name, dimension),
+        )
+        connection.commit()
+        return
+    if tuple(row) != (embedder_name, dimension):
+        raise IndexMismatch(
+            f"Les documents ont été indexés avec « {row[0]} » ({row[1]} dimensions), mais le modèle "
+            f"d'embeddings configuré est « {embedder_name} » ({dimension}). Lance "
+            "« python -m plico reindex » pour refaire l'index, ou remets l'ancien modèle dans .env."
+        )
+
+
+def all_chunks_for_reindex(connection: psycopg.Connection) -> list[tuple]:
+    return connection.execute(
+        "SELECT c.id, d.filename, c.section, c.content FROM chunks c "
+        "JOIN documents d ON d.id = c.document_id ORDER BY c.id"
+    ).fetchall()
+
+
+def replace_embeddings(
+    connection: psycopg.Connection,
+    ids: list[int],
+    vectors: list[list[float]],
+    embedder_name: str,
+    dimension: int,
+) -> None:
+    """Remplace tous les vecteurs d'un coup (transaction) ; change la dimension si besoin."""
+    current = connection.execute(
+        "SELECT atttypmod FROM pg_attribute WHERE attrelid = 'chunks'::regclass AND attname = 'embedding'"
+    ).fetchone()[0]
+    with connection.transaction():
+        if current != dimension:
+            connection.execute("DROP INDEX IF EXISTS chunks_embedding_idx")
+            connection.execute("ALTER TABLE chunks DROP COLUMN embedding")
+            connection.execute(f"ALTER TABLE chunks ADD COLUMN embedding VECTOR({int(dimension)})")
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                "UPDATE chunks SET embedding = %s WHERE id = %s",
+                [(Vector(v), i) for i, v in zip(ids, vectors)],
+            )
+        if current != dimension:
+            connection.execute("ALTER TABLE chunks ALTER COLUMN embedding SET NOT NULL")
+            connection.execute(
+                "CREATE INDEX chunks_embedding_idx ON chunks USING hnsw (embedding vector_cosine_ops)"
+            )
+        connection.execute(
+            "INSERT INTO index_info (id, embedding_model, dimension) VALUES (1, %s, %s) "
+            "ON CONFLICT (id) DO UPDATE SET embedding_model = EXCLUDED.embedding_model, "
+            "dimension = EXCLUDED.dimension",
+            (embedder_name, dimension),
+        )

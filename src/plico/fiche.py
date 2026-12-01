@@ -23,11 +23,19 @@ from pydantic import BaseModel, Field, ValidationError
 from plico.answer import Generator, format_sources
 from plico.embeddings import Embedder
 from plico.errors import AppError
-from plico.retrieve import SearchResult, hybrid_search
+from plico.retrieve import SearchResult, hybrid_search, project_passages
 from plico.verify import extract_facts, verify_answer
 
 PASSAGES_PER_FIELD = 4
 MAX_SOURCES = 48
+
+# Lecture intégrale : tout le dossier est donné au modèle s'il tient dans sa fenêtre.
+# Estimation prudente, sans dépendre du découpage en jetons d'un fournisseur : en français,
+# un jeton fait en moyenne 3,5 à 4 caractères ; compter 3 laisse une marge.
+CHARS_PER_TOKEN = 3
+WINDOW_SHARE = 0.8  # part de la fenêtre utilisée par le dossier
+RESERVED_TOKENS = 8_000  # consignes, schéma et réponse
+DEFAULT_CONTEXT_TOKENS = 32_000  # générateur qui ne dit pas sa fenêtre : prudence
 
 SOURCES_HELP = "Numéros des sources qui contiennent cette information"
 
@@ -247,14 +255,48 @@ def verify_fiche(fiche: Fiche, sources: list[SearchResult]) -> dict:
     return fields
 
 
+def reading_budget(generator: Generator) -> int:
+    """Nombre de jetons que le dossier peut occuper dans la fenêtre du modèle."""
+    window = getattr(generator, "context_tokens", None) or DEFAULT_CONTEXT_TOKENS
+    return int(window * WINDOW_SHARE) - RESERVED_TOKENS
+
+
+def estimate_tokens(text: str) -> int:
+    return len(text) // CHARS_PER_TOKEN
+
+
+def choose_sources(
+    connection: psycopg.Connection, project_id: int, embedder: Embedder, generator: Generator
+) -> tuple[list[SearchResult], str]:
+    """Lecture intégrale si le dossier tient dans le modèle ; sinon, recherche par champ.
+
+    C'est le choix entre deux techniques : le CONTEXTE LONG (tout lire : complet, plus lent et
+    plus coûteux) et le RAG (chercher puis lire quelques passages : rapide, mais partiel).
+    """
+    passages = project_passages(connection, project_id)
+    if not passages:
+        raise AppError("Ajoute d'abord des documents au projet pour générer sa fiche.")
+    if estimate_tokens(format_sources(passages)) <= reading_budget(generator):
+        return passages, "integrale"
+    return collect_sources(connection, embedder, project_id), "recherche"
+
+
 def build_fiche(
     connection: psycopg.Connection, project_id: int, embedder: Embedder, generator: Generator
 ) -> dict:
-    sources = collect_sources(connection, embedder, project_id)
-    if not sources:
-        raise AppError("Ajoute d'abord des documents au projet pour générer sa fiche.")
+    sources, method = choose_sources(connection, project_id, embedder, generator)
     fields = verify_fiche(extract_fiche(sources, generator), sources)
-    return {"fields": fields, "sources": [asdict(s) for s in sources]}
+    # On ne garde que les passages cités, avec leur numéro : un dossier lu en entier peut en
+    # compter des centaines, inutile de tous les stocker et de tous les renvoyer à l'écran.
+    cited = sorted({n for value in fields.values() if value
+                    for item in (value if isinstance(value, list) else [value])
+                    for n in item["sources"]})
+    return {
+        "fields": fields,
+        "sources": [{"number": n, **asdict(sources[n - 1])} for n in cited],
+        "method": method,
+        "passages_read": len(sources),
+    }
 
 
 def fiche_as_text(fiche: dict, market_type: str | None = None) -> str:

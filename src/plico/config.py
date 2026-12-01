@@ -1,26 +1,80 @@
+"""Configuration lue dans .env : base de données et fournisseurs d'IA (génération, embeddings).
+
+La génération et les embeddings se règlent séparément : on peut rédiger avec un fournisseur
+et indexer avec un autre (certains, comme xAI, ne proposent pas d'embeddings).
+"""
 import os
 from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
+# Fournisseur -> (adresse de l'API compatible OpenAI, variable de la clé). Gemini a son adaptateur.
+PROVIDERS = {
+    "gemini": (None, "GEMINI_API_KEY"),
+    "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
+    "xai": ("https://api.x.ai/v1", "XAI_API_KEY"),
+    "mistral": ("https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
+    "deepseek": ("https://api.deepseek.com/v1", "DEEPSEEK_API_KEY"),
+    "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY"),
+    "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+    "ollama": ("http://localhost:11434/v1", None),  # modèles locaux, sans clé
+    "compatible": (None, None),  # toute autre API compatible OpenAI : LLM_BASE_URL obligatoire
+}
+GEMINI_DEFAULTS = {"model": "gemini-3.8-flash", "fallback": "gemini-3.5-flash-lite",
+                   "embedding": "gemini-embedding-001"}
+
 
 @dataclass(frozen=True)
 class Settings:
     database_url: str
-    gemini_api_key: str
-    embedding_model: str
-    embedding_dim: int
-    generation_model: str
-    fallback_model: str = ""
+    llm_provider: str = "gemini"
+    llm_model: str = ""
+    llm_fallback_model: str = ""
+    llm_api_key: str = ""
+    llm_base_url: str = ""
+    llm_context_tokens: int | None = None
+    embedding_provider: str = "gemini"
+    embedding_model: str = ""
+    embedding_dim: int = 768
+    embedding_api_key: str = ""
+    embedding_base_url: str = ""
+
+
+def _env(*names: str, default: str = "") -> str:
+    """Première variable définie (même vide : « vide » est un choix, ex. pas de secours)."""
+    for name in names:
+        if name and name in os.environ:
+            return os.environ[name].strip()
+    return default
+
+
+def _provider(variable: str) -> str:
+    provider = _env(variable, default="gemini").lower()
+    if provider not in PROVIDERS:
+        raise ValueError(f"{variable}={provider} inconnu. Choix possibles : {', '.join(PROVIDERS)}")
+    return provider
 
 
 def load_settings() -> Settings:
     load_dotenv()
+    llm = _provider("LLM_PROVIDER")
+    embedding = _provider("EMBEDDING_PROVIDER")
+    gemini_llm = llm == "gemini"
+    context = _env("LLM_CONTEXT_TOKENS")
     return Settings(
-        database_url=os.getenv("DATABASE_URL", "postgresql://ao:ao@localhost:5433/ao"),
-        gemini_api_key=os.getenv("GEMINI_API_KEY", ""),
-        embedding_model=os.getenv("EMBEDDING_MODEL", "gemini-embedding-001"),
-        embedding_dim=int(os.getenv("EMBEDDING_DIM", "768")),
-        generation_model=os.getenv("GENERATION_MODEL", "gemini-3.8-flash"),
-        fallback_model=os.getenv("GENERATION_FALLBACK_MODEL", "gemini-3.5-flash-lite"),
+        database_url=_env("DATABASE_URL", default="postgresql://ao:ao@localhost:5433/ao"),
+        llm_provider=llm,
+        # Anciens noms (GENERATION_MODEL…) toujours lus : un .env existant continue de marcher.
+        llm_model=_env("LLM_MODEL", "GENERATION_MODEL", default=GEMINI_DEFAULTS["model"] if gemini_llm else ""),
+        llm_fallback_model=_env("LLM_FALLBACK_MODEL", "GENERATION_FALLBACK_MODEL",
+                                default=GEMINI_DEFAULTS["fallback"] if gemini_llm else ""),
+        llm_api_key=_env("LLM_API_KEY", PROVIDERS[llm][1] or ""),
+        llm_base_url=_env("LLM_BASE_URL", default=PROVIDERS[llm][0] or ""),
+        llm_context_tokens=int(context) if context else None,
+        embedding_provider=embedding,
+        embedding_model=_env("EMBEDDING_MODEL",
+                             default=GEMINI_DEFAULTS["embedding"] if embedding == "gemini" else ""),
+        embedding_dim=int(_env("EMBEDDING_DIM", default="768")),
+        embedding_api_key=_env("EMBEDDING_API_KEY", PROVIDERS[embedding][1] or ""),
+        embedding_base_url=_env("EMBEDDING_BASE_URL", default=PROVIDERS[embedding][0] or ""),
     )
