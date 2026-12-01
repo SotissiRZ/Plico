@@ -80,7 +80,8 @@ def validate_credentials(email: str, password: str) -> str:
 
 # --- Utilisateurs ---------------------------------------------------------------------------
 
-_USER_COLUMNS = "id, email, is_admin, created_at, last_login_at"
+_USER_COLUMNS = ("id, email, is_admin, created_at, last_login_at, email_reminders, "
+                 "llm_provider, llm_model, llm_key_encrypted IS NOT NULL AS has_own_key, llm_key_last4")
 
 
 def count_users(connection: psycopg.Connection) -> int:

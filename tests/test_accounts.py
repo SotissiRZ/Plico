@@ -3,7 +3,7 @@ import json
 import os
 
 import pytest
-from test_agent import AssistantTurn, ScriptedModel, _call
+from test_agent import AssistantTurn, ScriptedModel
 from test_pipeline import DIM, HashEmbedder, fresh_db, needs_db, sample_pdf  # noqa: F401 (fixture)
 
 from plico import accounts, actions
@@ -31,7 +31,7 @@ def _app(tmp_path, generator=None, **limits):
 
     settings = Settings(os.environ["TEST_DATABASE_URL"], embedding_model="gemini-embedding-001",
                         embedding_dim=DIM, **limits)
-    return create_app(settings, HashEmbedder(), generator, tmp_path / "pdfs"), TestClient
+    return create_app(settings, HashEmbedder(), generator, tmp_path / "pdfs", inline_jobs=True), TestClient
 
 
 def _logged_in(app, client_class, email, password="mot-de-passe-solide"):
@@ -52,7 +52,7 @@ def test_a_user_can_never_reach_another_users_data(sample_pdf, tmp_path):
     # Alice remplit son projet.
     pid = alice.post("/api/projects", json={"name": "Secret d'Alice"}).json()["id"]
     with sample_pdf.open("rb") as f:
-        doc = alice.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f, "application/pdf")}).json()
+        doc = alice.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f, "application/pdf")}).json()["result"]
     with alice.stream("POST", f"/api/projects/{pid}/agent", json={"query": "Bonjour"}) as response:
         cid = json.loads([line for line in response.iter_lines() if line][-1])["conversation_id"]
     task = alice.post(f"/api/projects/{pid}/tasks", json={"kind": "piece", "label": "Attestation"}).json()
@@ -173,7 +173,7 @@ def test_quotas_limit_ai_requests_and_imported_pages(sample_pdf, tmp_path):
     dan = _logged_in(app, client_class, "dan@plico.local")
     pid = dan.post("/api/projects", json={"name": "Quota"}).json()["id"]
     with sample_pdf.open("rb") as f:  # 3 pages : pile le quota du jour
-        assert dan.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f, "application/pdf")}).status_code == 200
+        assert dan.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f, "application/pdf")}).status_code == 202
     with sample_pdf.open("rb") as f:
         refused = dan.post(f"/api/projects/{pid}/documents", files={"file": ("rc2.pdf", f, "application/pdf")})
     assert refused.status_code == 429 and "pages importées" in refused.json()["detail"]

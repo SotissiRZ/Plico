@@ -1,0 +1,18 @@
+# Caddy : HTTPS automatique (certificat Let's Encrypt obtenu et renouvelé tout seul) devant Plico.
+{$PLICO_DOMAIN} {
+	encode gzip
+
+	# Le navigateur ne parlera plus au site qu'en HTTPS, pendant un an.
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	header -Server
+
+	# PDF jusqu'à 50 Mo (plus une marge pour l'enveloppe de la requête).
+	request_body {
+		max_size 55MB
+	}
+
+	reverse_proxy app:8000 {
+		# Les étapes de l'agent arrivent en flux : on les transmet sans attendre la fin.
+		flush_interval -1
+	}
+}

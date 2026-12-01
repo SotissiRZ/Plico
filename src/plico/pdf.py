@@ -54,6 +54,13 @@ def _open(path: Path) -> pymupdf.Document:
     return document
 
 
+def page_count(path: str | Path) -> int:
+    """Nombre de pages, en vérifiant que le PDF s'ouvre (vide, abîmé, protégé : erreur claire).
+    Rapide : sert à refuser un mauvais fichier tout de suite, avant de le mettre en file."""
+    with _open(Path(path)) as document:
+        return document.page_count
+
+
 def read_pdf(path: str | Path) -> list[Page]:
     pages: list[Page] = []
     ocr_available = True  # on n'essaie plus l'OCR après un premier échec

@@ -53,6 +53,9 @@
   .field-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
   .field-row input { flex: 1 1 180px; width: auto; }
   .usage-row { font-size: 13px; margin-bottom: 10px; }
+  .check-row { display: flex; gap: 8px; align-items: baseline; font-size: 14px; }
+  .check-row input { width: auto; }
+  #ai-key-form select { width: auto; }
   .usage-row .progress span { background: var(--accent); }
   .usage-row .progress.full span { background: var(--danger); }
   .invite-code { font: 600 16px ui-monospace, monospace; background: var(--accent-soft); color: var(--accent);
@@ -458,6 +461,20 @@
     <h1>Mon compte</h1>
     <p class="muted" id="account-email" style="margin:0"></p>
     <div id="account-usage"></div>
+    <details id="ai-key-box"><summary>Ma clé d'IA <span class="muted">(facultatif)</span></summary>
+      <p style="font-size:13px;margin:8px 0">Avec ta propre clé, tes questions, l'agent et les fiches passent par
+        ton compte chez le fournisseur, <b>sans quota</b> : c'est toi qui paies. La recherche reste sur Plico.
+        La clé est vérifiée, puis enregistrée chiffrée ; elle n'est plus jamais affichée en entier.</p>
+      <div id="ai-key-current"></div>
+      <div class="field-row" id="ai-key-form">
+        <select name="ai_provider" aria-label="Fournisseur"></select>
+        <input name="ai_model" placeholder="Modèle (ex. : gemini-3.8-flash, claude-opus-5-5)" maxlength="200">
+        <input name="ai_key" type="password" autocomplete="off" placeholder="Clé API" maxlength="500">
+        <button type="button" id="ai-key-save">Vérifier et enregistrer</button>
+      </div></details>
+    <label class="check-row"><input type="checkbox" name="email_reminders" id="email-reminders">
+      Recevoir chaque matin par e-mail les échéances en retard ou des 3 prochains jours
+      <span class="muted" id="email-note"></span></label>
     <details><summary>Changer de mot de passe</summary>
       <div class="field-row" id="password-change">
         <input name="current" type="password" autocomplete="current-password" placeholder="Mot de passe actuel">
@@ -589,6 +606,20 @@ async function api(path, options = {}) {
     throw error;
   }
   return body;
+}
+
+// Traitement long (import, fiche) : le serveur répond tout de suite par une tâche, faite en
+// arrière-plan ; on la suit jusqu'au bout. `onWait` reçoit la tâche à chaque nouvelle.
+async function runJob(path, options, onWait) {
+  let job = await api(path, options);
+  const started = Date.now();
+  while (job.status === "queued" || job.status === "running") {
+    onWait?.(job);
+    await new Promise((resolve) => setTimeout(resolve, Math.min(3000, 700 + (Date.now() - started) / 10)));
+    job = await api(`/api/jobs/${job.id}`);
+  }
+  if (job.status === "failed") throw new Error(job.error || "Le traitement a échoué.");
+  return job.result;
 }
 
 // Réponse en flux (agent) : une ligne JSON par événement. `onEvent` reçoit les étapes au fil
@@ -958,7 +989,10 @@ async function uploadFiles(files) {
     const formData = new FormData();
     formData.append("file", file);
     try {
-      const r = await api(`/api/projects/${projectId}/documents`, {method: "POST", body: formData});
+      const r = await runJob(`/api/projects/${projectId}/documents`, {method: "POST", body: formData}, (job) => {
+        line.innerHTML = `<span class="spinner"></span>${esc(file.name)} : ` + (job.status === "running"
+          ? "lecture et indexation…" : job.error ? esc(job.error) : "en file d'attente…");
+      });
       added += 1;
       finishUpload(line, `<span class="ok">✓</span> ${esc(r.filename)} : ${r.pages} pages`
         + (r.ocr_pages ? ` (${r.ocr_pages} lues par OCR)` : "") + `, ${r.chunks} morceaux`
@@ -1026,7 +1060,7 @@ function runFiche(projectId) {
   if (!state.ficheJobs[projectId]) {
     state.ficheJobs[projectId] = (async () => {
       try {
-        const r = await api(`/api/projects/${projectId}/fiche`, {method: "POST"});
+        const r = await runJob(`/api/projects/${projectId}/fiche`, {method: "POST"});
         delete state.ficheErrors[projectId];
         const applied = await autofillProject(projectId, r.fiche);
         if (state.project?.id === projectId) {
@@ -1966,8 +2000,44 @@ async function openAccount() {
        ${bar("Pages importées aujourd'hui", me.usage.pages, L.pages)}
        ${bar("Pages stockées au total", me.pages_total, L.pages_total)}`
     : `<p class="muted" style="margin:0">Administrateur : pas de quota. ${me.pages_total} pages stockées.</p>`;
+  renderAiKey(me);
+  $("#email-reminders").checked = me.email_reminders;
+  $("#email-note").textContent = me.email_enabled ? "" : "(l'envoi d'e-mails n'est pas encore configuré sur ce serveur)";
   $("#account-dialog").showModal();
 }
+
+function renderAiKey(me) {
+  const form = $("#account-dialog form"), key = me.ai_key;
+  form.elements.ai_provider.innerHTML = me.ai_providers.map((p) => `<option value="${p}">${p}</option>`).join("");
+  $("#ai-key-current").innerHTML = !me.ai_key_enabled
+    ? `<p class="muted" style="font-size:13px">Indisponible sur ce serveur (PLICO_SECRET_KEY n'est pas configurée).</p>`
+    : key ? `<p style="font-size:13px" class="ok">✓ Clé ${esc(key.provider)} · ${esc(key.model)} · …${esc(key.last4 || "")}
+        <button type="button" class="compact" id="ai-key-delete">Retirer</button></p>` : "";
+  $("#ai-key-form").hidden = !me.ai_key_enabled;
+  $("#ai-key-delete")?.addEventListener("click", async () => {
+    try { await api("/api/me/ai-key", {method: "DELETE"}); } catch (error) { return showError(error.message); }
+    showNotice("Clé retirée : tes requêtes repassent par Plico, avec le quota.");
+    openAccount();
+  });
+  if (key) $("#ai-key-box").open = true;
+}
+$("#ai-key-save").addEventListener("click", async (e) => {
+  const form = $("#account-dialog form");
+  e.target.disabled = true;
+  e.target.textContent = "Vérification…";
+  try {
+    await api("/api/me/ai-key", {method: "PUT", json: {provider: form.elements.ai_provider.value,
+      model: form.elements.ai_model.value, api_key: form.elements.ai_key.value}});
+    form.elements.ai_key.value = form.elements.ai_model.value = "";
+    showNotice("Clé vérifiée et enregistrée : tes requêtes passent maintenant par elle.");
+    openAccount();
+  } catch (error) { showError(error.message); }
+  finally { e.target.disabled = false; e.target.textContent = "Vérifier et enregistrer"; }
+});
+$("#email-reminders").addEventListener("change", async (e) => {
+  try { await api("/api/me", {method: "PATCH", json: {email_reminders: e.target.checked}}); }
+  catch (error) { showError(error.message); e.target.checked = !e.target.checked; }
+});
 $("#account-close").addEventListener("click", () => $("#account-dialog").close());
 $("#password-save").addEventListener("click", async () => {
   const form = $("#account-dialog form");

@@ -157,19 +157,45 @@ def run() -> None:
     serve = commands.add_parser("serve", help="Lance l'interface web")
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--host", default="127.0.0.1",
-                       help="0.0.0.0 pour l'ouvrir aux appareils du réseau local (sans mot de passe !)")
+                       help="0.0.0.0 pour l'ouvrir aux autres appareils (ou à un conteneur Docker)")
+    serve.add_argument("--no-worker", action="store_true",
+                       help="Sans worker intégré (en production, le worker tourne à part : plico worker)")
+    serve.add_argument("--proxy", action="store_true",
+                       help="Derrière un proxy HTTPS (Caddy) : adresse et protocole lus dans ses en-têtes")
+    commands.add_parser("worker", help="Traitements en arrière-plan (import, fiche) et rappels par e-mail")
+    commands.add_parser("secret-key", help="Génère une clé PLICO_SECRET_KEY (chiffrement des clés d'IA)")
     args = parser.parse_args()
 
-    if args.command == "serve":
-        import uvicorn
+    if args.command == "secret-key":
+        from plico.keys import new_secret_key
 
+        print(f"PLICO_SECRET_KEY={new_secret_key()}")
+        print("À mettre dans .env. Si elle change, les clés d'IA déjà enregistrées devront être ressaisies.")
+        return
+    if args.command in ("serve", "worker"):
+        import threading
+
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
         from plico.web import create_app
 
-        logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
+        app = create_app()
+        stop = threading.Event()
+        if args.command == "worker":
+            try:
+                app.state.worker.run_forever(stop)
+            except KeyboardInterrupt:
+                stop.set()
+            return
+        import uvicorn
+
+        if not args.no_worker:  # développement : une seule commande lance tout
+            threading.Thread(target=app.state.worker.run_forever, args=(stop,), daemon=True).start()
         print(f"Interface : http://127.0.0.1:{args.port}")
-        if args.host != "127.0.0.1":
-            print("Attention : accessible depuis le réseau local, sans authentification.")
-        uvicorn.run(create_app(), host=args.host, port=args.port)
+        try:
+            uvicorn.run(app, host=args.host, port=args.port, proxy_headers=args.proxy,
+                        forwarded_allow_ips="*" if args.proxy else None)
+        finally:
+            stop.set()
         return
 
     try:

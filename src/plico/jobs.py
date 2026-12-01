@@ -1,0 +1,189 @@
+"""Traitements en arrière-plan : une file de tâches dans PostgreSQL, et le worker qui la vide.
+
+Pourquoi : importer un gros PDF (OCR, embeddings) ou rédiger une fiche prend de 10 secondes à
+plusieurs minutes. Dans une requête web, c'est fragile (un proxy coupe la connexion, l'onglet
+est fermé, le serveur redémarre) et cela bloque un processus du serveur. La requête se contente
+donc de mettre une tâche en file et de répondre aussitôt ; la page suit son avancement.
+
+Comment :
+- la file est la table `jobs` ; un worker prend la plus ancienne tâche prête avec
+  `FOR UPDATE SKIP LOCKED` : plusieurs workers peuvent tourner sans jamais prendre la même ;
+- une tâche « en cours » depuis trop longtemps (worker arrêté net) est reprise ;
+- une panne passagère (fournisseur d'IA surchargé, base injoignable) est réessayée plus tard,
+  au plus MAX_ATTEMPTS fois ; une erreur définitive (PDF illisible…) échoue tout de suite ;
+- le message d'échec est celui que verrait l'utilisateur, jamais une trace technique ;
+- le worker envoie aussi les rappels d'échéances (plico/reminders.py).
+"""
+import json
+import logging
+import shutil
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from plico import accounts
+from plico import db as store
+from plico.config import Settings
+from plico.errors import AppError, ServiceUnavailable, explain
+from plico.fiche import LABELS, build_fiche
+from plico.ingest import ingest_pdf
+
+log = logging.getLogger(__name__)
+MAX_ATTEMPTS = 3
+RETRY_DELAY_SECONDS = 60
+LOCK_MINUTES = 30  # au-delà, la tâche « en cours » est considérée comme abandonnée
+IDLE_SECONDS = 1.0
+REMINDER_CHECK_SECONDS = 600
+_COLUMNS = "id, user_id, project_id, kind, status, result, error, attempts, created_at, started_at, finished_at"
+
+
+def _jsonb(value) -> Jsonb:
+    return Jsonb(value, dumps=lambda obj: json.dumps(obj, default=str))  # dates en texte
+
+
+def enqueue(connection: psycopg.Connection, user_id: int, project_id: int | None, kind: str,
+            payload: dict) -> dict:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        job = cursor.execute(
+            f"INSERT INTO jobs (user_id, project_id, kind, payload) VALUES (%s, %s, %s, %s) RETURNING {_COLUMNS}",
+            (user_id, project_id, kind, _jsonb(payload))).fetchone()
+    connection.commit()
+    return job
+
+
+def get_job(connection: psycopg.Connection, job_id: int) -> dict | None:
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(f"SELECT {_COLUMNS} FROM jobs WHERE id = %s", (job_id,)).fetchone()
+
+
+def claim(connection: psycopg.Connection, job_id: int | None = None) -> dict | None:
+    """Prend une tâche prête (la plus ancienne, ou celle demandée) et la marque « en cours »."""
+    with connection.cursor(row_factory=dict_row) as cursor:
+        job = cursor.execute(
+            f"""UPDATE jobs SET status = 'running', attempts = attempts + 1, started_at = now(),
+                       locked_until = now() + make_interval(mins => {LOCK_MINUTES})
+                WHERE id = (SELECT id FROM jobs
+                            WHERE (status = 'queued' AND run_after <= now()
+                                   OR status = 'running' AND locked_until < now())
+                              AND (%(job)s::bigint IS NULL OR id = %(job)s)
+                            ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
+                RETURNING {_COLUMNS}, payload""", {"job": job_id}).fetchone()
+    connection.commit()
+    return job
+
+
+def _finish(connection: psycopg.Connection, job_id: int, result: dict) -> None:
+    connection.execute("UPDATE jobs SET status = 'done', result = %s, error = NULL, finished_at = now(), "
+                       "locked_until = NULL WHERE id = %s", (_jsonb(result), job_id))
+    connection.commit()
+
+
+def _fail(connection: psycopg.Connection, job: dict, message: str, retry: bool) -> None:
+    if retry and job["attempts"] < MAX_ATTEMPTS:
+        connection.execute(
+            "UPDATE jobs SET status = 'queued', error = %s, locked_until = NULL, "
+            "run_after = now() + make_interval(secs => %s) WHERE id = %s",
+            (f"{message} Nouvel essai dans une minute.", RETRY_DELAY_SECONDS, job["id"]))
+    else:
+        connection.execute("UPDATE jobs SET status = 'failed', error = %s, finished_at = now(), "
+                           "locked_until = NULL WHERE id = %s", (message, job["id"]))
+    connection.commit()
+
+
+class Worker:
+    """Exécute les tâches. `embedder` et `generators` sont injectables (tests)."""
+
+    def __init__(self, settings: Settings, pdf_dir: Path, embedder_factory: Callable, generators):
+        self.settings, self.pdf_dir = settings, pdf_dir
+        self.embedder_factory = embedder_factory  # fonction -> embedder de Plico
+        self.generators = generators  # keys.GeneratorResolver
+        self.last_reminder_check = 0.0
+
+    # --- Les traitements -------------------------------------------------------------
+
+    def _import(self, connection, job: dict) -> dict:
+        """PDF déposé par l'utilisateur : lecture, OCR, index ; puis rangé dans le projet."""
+        staged = self.pdf_dir / job["payload"]["staged"]
+        if not staged.is_file():
+            raise AppError("Le fichier envoyé n'est plus disponible : renvoie-le.", 410)
+        result = ingest_pdf(connection, staged, self.embedder_factory(), job["project_id"])
+        target = self.pdf_dir / str(job["project_id"]) / staged.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(staged, target)
+        shutil.rmtree(staged.parent, ignore_errors=True)
+        accounts.record_usage(connection, job["user_id"], "pages", result["pages"])
+        return result
+
+    def _fiche(self, connection, job: dict) -> dict:
+        generator, own_key = self.generators.for_user(connection, job["user_id"])
+        built = build_fiche(connection, job["project_id"], self.embedder_factory(), generator)
+        saved = store.save_fiche(connection, job["project_id"], built)
+        if not own_key:  # avec sa propre clé, l'utilisateur ne consomme pas le quota de Plico
+            accounts.record_usage(connection, job["user_id"], "ia")
+        return {"fiche": saved, "labels": LABELS}
+
+    def run(self, connection: psycopg.Connection, job: dict) -> None:
+        handlers = {"import": self._import, "fiche": self._fiche}
+        try:
+            result = handlers[job["kind"]](connection, job)
+        except Exception as error:
+            connection.rollback()
+            known = explain(error)
+            if known is None:  # un bug : détail dans le journal, message générique pour l'utilisateur
+                reference = uuid.uuid4().hex[:8]
+                log.error("Tâche %s (%s) en erreur [%s]", job["id"], job["kind"], reference, exc_info=error)
+                _fail(connection, job, f"Erreur inattendue (référence {reference}).", retry=False)
+            else:
+                log.warning("Tâche %s (%s) : %s", job["id"], job["kind"], known)
+                _fail(connection, job, str(known), retry=isinstance(known, ServiceUnavailable))
+            if job["kind"] == "import" and not isinstance(known, ServiceUnavailable):
+                shutil.rmtree((self.pdf_dir / job["payload"]["staged"]).parent, ignore_errors=True)
+            return
+        _finish(connection, job["id"], result)
+
+    # --- La boucle -----------------------------------------------------------------------
+
+    def run_once(self, connection: psycopg.Connection, job_id: int | None = None) -> bool:
+        job = claim(connection, job_id)
+        if job is None:
+            return False
+        self.run(connection, job)
+        return True
+
+    def check_reminders(self, connection: psycopg.Connection) -> None:
+        from plico.reminders import send_due_reminders
+
+        if time.monotonic() - self.last_reminder_check >= REMINDER_CHECK_SECONDS:
+            self.last_reminder_check = time.monotonic()
+            sent = send_due_reminders(connection, self.settings)
+            if sent:
+                log.info("%s rappel(s) d'échéances envoyé(s)", sent)
+
+    def run_forever(self, stop: threading.Event) -> None:
+        log.info("Worker démarré : traitements en arrière-plan et rappels d'échéances")
+        while not stop.is_set():
+            try:
+                with store.connect(self.settings.database_url) as connection:
+                    while not stop.is_set():
+                        if not self.run_once(connection):
+                            self.check_reminders(connection)
+                            stop.wait(IDLE_SECONDS)
+            except psycopg.OperationalError as error:  # base arrêtée : on attend qu'elle revienne
+                log.warning("Worker : base de données injoignable (%s), nouvel essai dans 10 s", error)
+                stop.wait(10)
+            except psycopg.errors.UndefinedTable:  # tables pas encore créées (init-db en cours)
+                log.warning("Worker : base pas encore initialisée (python -m plico init-db), nouvel essai dans 10 s")
+                stop.wait(10)
+
+
+def stage_upload(pdf_dir: Path, project_id: int, filename: str) -> tuple[Path, str]:
+    """Emplacement d'attente d'un PDF envoyé : un dossier unique, pour garder le nom du fichier."""
+    folder = pdf_dir / str(project_id) / ".incoming" / uuid.uuid4().hex
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / filename, (folder / filename).relative_to(pdf_dir).as_posix()

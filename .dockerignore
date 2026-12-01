@@ -1,0 +1,12 @@
+# Rien de personnel ni de secret dans l'image : la configuration arrive au démarrage (.env).
+.env
+.env.*
+!.env.example
+.venv
+.git
+data
+backups
+tests
+**/__pycache__
+.pytest_cache
+*.pyc

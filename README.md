@@ -4,6 +4,7 @@
 
 ## Déjà en place
 
+- **Prêt pour la production** : traitements longs (import, OCR, fiche) en arrière-plan par un worker, rappels d'échéances par e-mail, clé d'IA personnelle chiffrée (sans quota), image Docker, HTTPS automatique (Caddy), sauvegardes quotidiennes
 - **Comptes** : inscription sur invitation (bêta fermée), connexion par e-mail et mot de passe ; chaque utilisateur ne voit que ses projets et leurs données ; quotas par jour ; suppression du compte et de toutes ses données
 - Projets : un par appel d'offres, avec rôle (soumissionnaire ou acheteur), statut, référence, maître d'ouvrage, date limite ; recherche et questions limitées au projet ouvert
 - Lecture des PDF page par page, avec OCR français pour les pages scannées
@@ -36,7 +37,7 @@ Le projet sert aussi à apprendre l'IA agentique : il est construit étape par �
 | 4a. Actions | Validation humaine des propositions de l'agent ; checklist, échéancier et rappels | Fait |
 | 4b. Actions | Rédaction de documents (export Word), aide au go / no-go, profil de l'entreprise | Fait |
 | 5a. Comptes | Invitations, connexion, cloisonnement par compte, quotas, suppression du compte | Fait |
-| 5b. Production | Image Docker, HTTPS, traitements en arrière-plan, rappels par e-mail, sauvegardes, clé d'IA personnelle | À faire |
+| 5b. Production | Image Docker, HTTPS, traitements en arrière-plan, rappels par e-mail, sauvegardes, clé d'IA personnelle | Fait |
 | 5c. Mise en ligne | Serveur avec Docker, nom de domaine, service d'e-mails, déploiement | À faire |
 
 ## Installation
@@ -55,6 +56,8 @@ python -m plico create-admin ton@email   # le premier compte (reprend les projet
 ```
 
 ## Développement local
+
+`python -m plico serve` lance aussi le worker (import, fiche, rappels) : une seule commande suffit en développement. Les e-mails de rappel sont écrits dans le journal du serveur tant que `SMTP_HOST` est vide.
 
 > ⚠ Identifiants **de développement uniquement**, pour la base locale. Ne jamais les réutiliser en ligne : sur un serveur, crée l'administrateur avec `create-admin` et un vrai mot de passe, et change le mot de passe de PostgreSQL.
 
@@ -240,6 +243,47 @@ Plico est prévu pour plusieurs entreprises à la fois : chaque projet appartien
 - **Quotas** (par compte et par jour, réglables dans `.env`) : requêtes à l'IA (questions, agent, fiches), pages importées par jour, pages stockées au total. Vérifiés avant l'action (refus 429 avec un message clair), comptés après la réussite : une panne du fournisseur ne consomme pas de quota. L'administrateur n'en a pas. La clé d'IA personnelle (sans quota) viendra avec l'étape 5b.
 - **Suppression du compte** : avec le mot de passe ; projets, documents, index, conversations, suivi, documents rédigés et fichiers PDF sont effacés.
 - **Fournisseur d'IA** : les documents sont envoyés au fournisseur configuré. L'offre gratuite de Gemini autorise Google à utiliser ces contenus pour améliorer ses produits : pour des dossiers de clients, utiliser une offre payante (quel que soit le fournisseur).
+
+## Mise en production
+
+Sur un serveur Linux avec Docker (Hetzner, OVH, Scaleway…), et un nom de domaine qui pointe vers lui :
+
+```bash
+git clone https://github.com/SotissiRZ/Plico.git && cd Plico
+cp .env.example .env
+#   À remplir dans .env :
+#   - clés d'IA : offre payante (l'offre gratuite de Gemini peut utiliser les documents envoyés) ;
+#   - POSTGRES_PASSWORD (long, aléatoire), PLICO_DOMAIN, PLICO_PUBLIC_URL ;
+#   - PLICO_SECRET_KEY : docker compose -f docker-compose.prod.yml run --rm app python -m plico secret-key ;
+#   - SMTP_* pour les rappels par e-mail.
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml exec app python -m plico create-admin ton@email
+```
+
+| Service | Rôle |
+| --- | --- |
+| `caddy` | Seul service joignable depuis Internet (ports 80 et 443). Certificat HTTPS obtenu et renouvelé automatiquement, HSTS, transmission en flux des étapes de l'agent, PDF jusqu'à 55 Mo. |
+| `app` | L'application web (`--proxy` : derrière Caddy). Applique les migrations au démarrage. Cookie de session `Secure`. |
+| `worker` | Import et OCR, fiche, rappels par e-mail. Démarre une fois l'application prête. |
+| `db` | PostgreSQL + pgvector, sur le réseau interne seulement. |
+| `backup` | Chaque jour : `pg_dump` de la base et archive des PDF dans `./backups`, gardés 14 jours. |
+
+**Sauvegardes** : copier aussi `./backups` hors du serveur (stockage objet, autre machine) : une sauvegarde sur la même machine ne protège pas de sa panne. Restaurer :
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T db pg_restore -U ao -d ao --clean --if-exists < backups/plico-db-AAAA-MM-JJ_HHMM.dump
+docker compose -f docker-compose.prod.yml run --rm -v "$PWD/backups:/backups" --entrypoint sh app -c "tar -xzf /backups/plico-pdfs-AAAA-MM-JJ_HHMM.tar.gz -C /app/data"
+```
+
+Vérifié en local : composition complète avec Caddy (domaine `localhost`), HTTPS, connexion, import traité par le worker, recherche, et commandes de sauvegarde.
+
+## Production : choix techniques
+
+- **File de tâches dans PostgreSQL** (`plico/jobs.py`) : la requête web vérifie ce qui se voit vite (PDF vide, abîmé ou protégé, taille, quota) puis met la tâche en file et répond `202` ; la page suit `/api/jobs/{id}`. Le worker prend les tâches avec `FOR UPDATE SKIP LOCKED` : plusieurs workers ne prennent jamais la même. Une tâche « en cours » depuis plus de 30 minutes (worker arrêté net) est reprise ; une panne passagère du fournisseur est réessayée une minute plus tard (3 essais au plus) ; une erreur définitive échoue aussitôt, avec le message que verrait l'utilisateur. Pas de Redis ni d'autre service : PostgreSQL suffit à cette échelle.
+- **Rappels** (`plico/reminders.py`) : chaque jour après `PLICO_REMINDER_HOUR`, un e-mail par compte qui a des échéances en retard ou dans les 3 jours (désactivable dans « Mon compte »). La table `reminder_log` garantit un seul envoi par jour, même après un redémarrage. SMTP avec STARTTLS.
+- **Clé d'IA personnelle** (`plico/keys.py`) : vérifiée par un petit appel, puis chiffrée (Fernet) avec `PLICO_SECRET_KEY`, qui n'est que dans la configuration : une copie de la base seule ne livre aucune clé, et elle n'est jamais renvoyée au navigateur (4 derniers caractères seulement). Elle ne sert qu'à la génération ; la recherche garde le modèle de Plico, car tout l'index doit venir d'un seul modèle. Fournisseurs à adresse connue seulement : une adresse libre permettrait d'amener le serveur à appeler n'importe quelle machine, y compris de son réseau interne. Avec sa clé, pas de quota de requêtes à l'IA ; une clé refusée donne un message qui parle de *sa* clé.
+- **Image Docker** : Python 3.13, Tesseract français, utilisateur sans droits d'administrateur, contrôle de santé (`/healthz`). Rien de secret dans l'image (`.dockerignore`) : la configuration arrive par `.env`.
+- **En-têtes de sécurité** sur chaque réponse : `Content-Security-Policy` (scripts du site seulement, pas d'affichage dans un cadre), `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` ; HSTS ajouté par Caddy.
 
 ## Choix techniques
 

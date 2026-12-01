@@ -2,7 +2,6 @@
 import json
 import logging
 import shutil
-import tempfile
 import uuid
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -11,13 +10,12 @@ from pathlib import Path
 from typing import Literal
 
 import psycopg
-import pymupdf
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from plico import accounts, actions
+from plico import accounts, actions, jobs
 from plico import db as store
 from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import Generator
@@ -26,8 +24,9 @@ from plico.config import Settings, load_settings
 from plico.embeddings import Embedder
 from plico.errors import AppError, explain
 from plico.export import draft_to_docx, filename_for
-from plico.fiche import LABELS, build_fiche
-from plico.ingest import ingest_pdf
+from plico.fiche import LABELS
+from plico.keys import ALLOWED_PROVIDERS, GeneratorResolver, clear_key, key_info, save_key
+from plico.pdf import page_count
 from plico.retrieve import hybrid_search
 from plico.providers import make_embedder, make_generator
 from plico.providers.base import ProviderError
@@ -154,6 +153,16 @@ class InvitationCreate(BaseModel):
     days: int = Field(default=accounts.INVITATION_DAYS, ge=1, le=90)
 
 
+class AiKey(BaseModel):
+    provider: str = Field(min_length=2, max_length=40)
+    model: str = Field(min_length=1, max_length=200)
+    api_key: str = Field(min_length=8, max_length=500)
+
+
+class AccountSettings(BaseModel):
+    email_reminders: bool
+
+
 class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     k: int = Field(default=8, ge=1, le=30)
@@ -175,15 +184,6 @@ def jsonable(row: dict) -> dict:
     return json.loads(json.dumps(row, default=str))
 
 
-def _page_count(path: Path) -> int:
-    """Nombre de pages, lu avant l'import pour le quota ; un PDF illisible sera signalé par l'import."""
-    try:
-        with pymupdf.open(path) as document:
-            return document.page_count
-    except Exception:
-        return 0
-
-
 def _ndjson(event: dict) -> str:
     return json.dumps(event, ensure_ascii=False, default=str) + "\n"
 
@@ -193,8 +193,12 @@ def create_app(
     embedder: Embedder | None = None,
     generator: Generator | None = None,
     pdf_dir: Path = DEFAULT_PDF_DIR,
+    inline_jobs: bool = False,
 ) -> FastAPI:
-    """Les paramètres permettent aux tests d'injecter de faux modèles et une autre base."""
+    """Les paramètres permettent aux tests d'injecter de faux modèles et une autre base.
+
+    inline_jobs : les tâches (import, fiche) sont exécutées dans la requête elle-même, au lieu
+    d'attendre un worker (tests ; la réponse a la même forme)."""
     settings = settings or load_settings()
     pdf_dir.mkdir(parents=True, exist_ok=True)
     app = FastAPI(title="Plico")
@@ -210,16 +214,22 @@ def create_app(
             try:
                 models["embedder"] = make_embedder(settings)
             except ValueError as error:
-                raise HTTPException(400, str(error)) from error
+                raise AppError(str(error), 400) from error
         return models["embedder"]
 
     def get_generator() -> Generator:
+        """Le modèle de Plico (sa clé, ses quotas)."""
         if models["generator"] is None:
             try:
                 models["generator"] = make_generator(settings)
             except ValueError as error:
-                raise HTTPException(400, str(error)) from error
+                raise AppError(str(error), 400) from error
         return models["generator"]
+
+    # Le modèle d'un compte : sa clé personnelle s'il en a une, sinon celui de Plico.
+    generators = GeneratorResolver(settings, get_generator)
+    worker = jobs.Worker(settings, pdf_dir, get_embedder, generators)
+    app.state.worker = worker  # pour « plico serve », qui le fait tourner dans un fil à part
 
     def checked_embedder(connection=Depends(db), embedder=Depends(get_embedder)) -> Embedder:
         """L'embedder, s'il est bien celui qui a indexé la base (sinon : erreur 409 claire)."""
@@ -273,6 +283,13 @@ def create_app(
         legacy = pdf_dir / document["filename"]
         return path if path.is_file() or not legacy.is_file() else legacy
 
+    def start(connection, user: dict, project_id: int | None, kind: str, payload: dict) -> JSONResponse:
+        """Met une tâche en file et répond aussitôt (202) ; la page suit /api/jobs/{id}."""
+        job = jobs.enqueue(connection, user["id"], project_id, kind, payload)
+        if inline_jobs:
+            worker.run_once(connection, job["id"])
+        return JSONResponse(jsonable(jobs.get_job(connection, job["id"])), 202)
+
     def check_status(role: str, status: str | None) -> None:
         if status is not None and status not in store.STATUSES[role]:
             raise HTTPException(422, f"Statut « {status} » impossible pour le rôle « {role} »")
@@ -296,6 +313,26 @@ def create_app(
     @app.exception_handler(Exception)
     def unexpected_error(_request: Request, error: Exception) -> JSONResponse:
         return JSONResponse({"detail": _unexpected(error)}, 500)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        # Défenses du navigateur : pas d'affichage dans un cadre d'un autre site, pas de
+        # devinette du type de fichier, pas d'adresse transmise ailleurs, scripts du site seulement.
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        return response
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz(connection=Depends(db)) -> dict:
+        """Pour Docker et le proxy : le serveur répond et la base aussi."""
+        connection.execute("SELECT 1")
+        return {"ok": True}
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
@@ -327,9 +364,35 @@ def create_app(
 
     @app.get("/api/me")
     def me(user=Depends(current_user), connection=Depends(db)) -> dict:
-        return {**user, "usage": accounts.usage_today(connection, user["id"]),
+        public = {k: v for k, v in user.items() if not k.startswith("llm_") and k != "has_own_key"}
+        return {**public, "usage": accounts.usage_today(connection, user["id"]),
                 "pages_total": accounts.total_pages(connection, user["id"]),
-                "limits": None if user["is_admin"] else limits}
+                "limits": None if user["is_admin"] else limits,
+                "ai_key": key_info(user), "ai_key_enabled": bool(settings.secret_key),
+                "ai_providers": ALLOWED_PROVIDERS, "email_enabled": bool(settings.smtp_host)}
+
+    @app.patch("/api/me")
+    def account_settings(body: AccountSettings, user=Depends(current_user), connection=Depends(db)) -> dict:
+        connection.execute("UPDATE users SET email_reminders = %s WHERE id = %s", (body.email_reminders, user["id"]))
+        connection.commit()
+        return {"email_reminders": body.email_reminders}
+
+    @app.put("/api/me/ai-key")
+    def set_ai_key(body: AiKey, user=Depends(current_user), connection=Depends(db)) -> dict:
+        """Clé testée par un petit appel, puis enregistrée chiffrée ; jamais renvoyée en entier."""
+        return save_key(connection, settings, user["id"], body.provider, body.model, body.api_key)
+
+    @app.delete("/api/me/ai-key")
+    def remove_ai_key(user=Depends(current_user), connection=Depends(db)) -> dict:
+        clear_key(connection, user["id"])
+        return {"deleted": True}
+
+    @app.get("/api/jobs/{job_id}")
+    def job(job_id: int, user=Depends(current_user), connection=Depends(db)) -> dict:
+        found = jobs.get_job(connection, job_id)
+        if found is None or found["user_id"] != user["id"]:
+            raise HTTPException(404, "Tâche introuvable")
+        return found
 
     @app.post("/api/me/password")
     def password(body: PasswordChange, request: Request, user=Depends(current_user), connection=Depends(db)) -> dict:
@@ -419,23 +482,22 @@ def create_app(
         filename = Path(file.filename or "").name  # retire tout chemin envoyé par le navigateur
         if not filename.lower().endswith(".pdf"):
             raise HTTPException(400, "Seuls les fichiers PDF sont acceptés")
-        target_dir = pdf_dir / str(project["id"])
-        target_dir.mkdir(parents=True, exist_ok=True)
-        # Écriture dans un fichier temporaire : un PDF illisible ne remplace pas un PDF existant.
-        # Les erreurs (fichier vide, corrompu, Gemini…) remontent aux gestionnaires ci-dessus.
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp) / filename
+        # Le fichier attend dans un dossier à part : un PDF illisible ne remplace pas un PDF
+        # existant. Ce qui se voit vite (vide, abîmé, protégé, trop gros, quota) est refusé tout de
+        # suite ; la lecture, l'OCR et l'index se font ensuite dans le worker.
+        staged, relative = jobs.stage_upload(pdf_dir, project["id"], filename)
+        try:
             limit = MAX_UPLOAD_MB * 1024 * 1024
-            with tmp_path.open("wb") as out:
+            with staged.open("wb") as out:
                 while block := file.file.read(1024 * 1024):
                     if out.tell() + len(block) > limit:
                         raise HTTPException(413, f"Fichier trop volumineux ({MAX_UPLOAD_MB} Mo maximum)")
                     out.write(block)
-            accounts.check_quota(connection, user, "pages", _page_count(tmp_path), limits)
-            result = ingest_pdf(connection, tmp_path, embedder, project["id"])
-            shutil.move(tmp_path, target_dir / filename)
-        accounts.record_usage(connection, user["id"], "pages", result["pages"])
-        return result
+            accounts.check_quota(connection, user, "pages", page_count(staged), limits)
+        except Exception:
+            shutil.rmtree(staged.parent, ignore_errors=True)
+            raise
+        return start(connection, user, project["id"], "import", {"staged": relative, "filename": filename})
 
     @app.delete("/api/documents/{document_id}")
     def remove_document(document_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
@@ -492,10 +554,11 @@ def create_app(
         project=Depends(project_or_404),
         connection=Depends(db),
         embedder=Depends(checked_embedder),
-        generator=Depends(get_generator),
         user=Depends(current_user),
     ):
-        accounts.check_quota(connection, user, "ia", 1, limits)
+        generator, own_key = generators.for_user(connection, user["id"])
+        if not own_key:
+            accounts.check_quota(connection, user, "ia", 1, limits)
         messages = conversation_messages(project, request.conversation_id, connection)
         standalone, answer = answer_in_conversation(
             connection, request.query, history_from_messages(messages), embedder, generator,
@@ -509,7 +572,8 @@ def create_app(
             "checks": [asdict(c) for c in answer.checks],
             "sources": [asdict(s) for s in answer.sources],
         }
-        accounts.record_usage(connection, user["id"], "ia")
+        if not own_key:
+            accounts.record_usage(connection, user["id"], "ia")
         return reply(project, request, payload, answer.text, connection)
 
     @app.post("/api/projects/{project_id}/agent")
@@ -518,7 +582,6 @@ def create_app(
         project=Depends(project_or_404),
         connection=Depends(db),
         embedder=Depends(checked_embedder),
-        generator=Depends(get_generator),
         user=Depends(current_user),
     ) -> StreamingResponse:
         """L'agent mène sa recherche ; chaque étape est envoyée dès qu'elle commence et finit.
@@ -526,7 +589,9 @@ def create_app(
         Réponse en flux (une ligne JSON par événement : step, note, puis answer ou error) :
         l'écran montre ce que fait l'agent au lieu d'une attente muette de 10 à 30 s.
         """
-        accounts.check_quota(connection, user, "ia", 1, limits)  # avant le flux : vraie erreur 429
+        generator, own_key = generators.for_user(connection, user["id"])
+        if not own_key:  # avant le flux : vraie erreur 429
+            accounts.check_quota(connection, user, "ia", 1, limits)
         history = history_from_messages(conversation_messages(project, request.conversation_id, connection))
 
         def events() -> Iterator[str]:
@@ -545,7 +610,8 @@ def create_app(
                                 request.query, payload["answer"], payload)
                             actions.link_conversation(stream_connection,
                                                       [p["id"] for p in payload["proposals"]], conversation_id)
-                            accounts.record_usage(stream_connection, user["id"], "ia")
+                            if not own_key:
+                                accounts.record_usage(stream_connection, user["id"], "ia")
                             event = {"type": "answer", "conversation_id": conversation_id, **payload}
                         yield _ndjson(event)
             except Exception as error:  # le statut HTTP est déjà parti : l'erreur devient un événement
@@ -656,15 +722,15 @@ def create_app(
     def generate_fiche(
         project=Depends(project_or_404),
         connection=Depends(db),
-        embedder=Depends(checked_embedder),
-        generator=Depends(get_generator),
+        _embedder=Depends(checked_embedder),  # index cohérent : vérifié avant de mettre en file
         user=Depends(current_user),
-    ) -> dict:
-        accounts.check_quota(connection, user, "ia", 1, limits)
-        # Synchrone (10 à 30 s) : un traitement en arrière-plan viendra avec la mise en ligne.
-        built = build_fiche(connection, project["id"], embedder, generator)
-        accounts.record_usage(connection, user["id"], "ia")
-        return {"fiche": store.save_fiche(connection, project["id"], built), "labels": LABELS}
+    ) -> JSONResponse:
+        if not store.list_documents(connection, project["id"]):
+            raise AppError("Ajoute d'abord des documents au projet pour générer sa fiche.")
+        _generator, own_key = generators.for_user(connection, user["id"])
+        if not own_key:
+            accounts.check_quota(connection, user, "ia", 1, limits)
+        return start(connection, user, project["id"], "fiche", {})
 
     # --- Conversations -----------------------------------------------------------
 

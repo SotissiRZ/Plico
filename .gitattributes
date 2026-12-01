@@ -1,0 +1,5 @@
+# Scripts et configuration lus dans des conteneurs Linux : toujours des fins de ligne Unix.
+*.sh text eol=lf
+Caddyfile text eol=lf
+Dockerfile text eol=lf
+*.yml text eol=lf

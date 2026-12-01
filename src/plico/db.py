@@ -270,6 +270,43 @@ CREATE INDEX usage_events_user_idx ON usage_events (user_id, kind, created_at);
 """
 
 
+MIGRATION_10_JOBS_KEYS_REMINDERS = """
+-- File de tâches : les traitements longs (import et OCR, fiche) tournent dans un worker, pas
+-- dans la requête web. La file est une table : pas besoin d'un autre service (Redis…).
+CREATE TABLE jobs (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    project_id BIGINT REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    payload JSONB NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'done', 'failed')),
+    result JSONB,
+    error TEXT,  -- message pour l'utilisateur (jamais une trace technique)
+    attempts INT NOT NULL DEFAULT 0,
+    run_after TIMESTAMPTZ NOT NULL DEFAULT now(),  -- nouvel essai différé après une panne passagère
+    locked_until TIMESTAMPTZ,  -- au-delà, le worker qui la traitait est mort : elle est reprise
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ
+);
+CREATE INDEX jobs_queue_idx ON jobs (run_after) WHERE status IN ('queued', 'running');
+-- Clé d'IA personnelle (chiffrée avec PLICO_SECRET_KEY) et rappels par e-mail.
+ALTER TABLE users ADD COLUMN llm_provider TEXT;
+ALTER TABLE users ADD COLUMN llm_model TEXT;
+ALTER TABLE users ADD COLUMN llm_key_encrypted TEXT;
+ALTER TABLE users ADD COLUMN llm_key_last4 TEXT;  -- pour l'affichage seulement
+ALTER TABLE users ADD COLUMN email_reminders BOOLEAN NOT NULL DEFAULT true;
+-- Un récapitulatif par compte et par jour, au plus.
+CREATE TABLE reminder_log (
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day DATE NOT NULL,
+    items INT NOT NULL,
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, day)
+);
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -282,6 +319,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (7, MIGRATION_7_ACTIONS),
         (8, MIGRATION_8_DOCUMENTS_AND_DECISIONS),
         (9, MIGRATION_9_ACCOUNTS),
+        (10, MIGRATION_10_JOBS_KEYS_REMINDERS),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("

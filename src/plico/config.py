@@ -46,6 +46,16 @@ class Settings:
     daily_ai_requests: int = 40
     daily_pages: int = 300
     max_pages_total: int = 5000
+    # Clé de chiffrement des clés d'IA personnelles (python -m plico secret-key). Vide : désactivé.
+    secret_key: str = ""
+    # E-mails (rappels d'échéances). Sans SMTP_HOST, ils sont écrits dans le journal du serveur.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "Plico <plico@localhost>"
+    public_url: str = "http://127.0.0.1:8000"  # adresse du site, pour les liens dans les e-mails
+    reminder_hour: int = 8  # heure locale du récapitulatif quotidien
 
     @property
     def limits(self) -> dict[str, int]:
@@ -93,4 +103,12 @@ def load_settings() -> Settings:
         daily_ai_requests=int(_env("PLICO_DAILY_AI_REQUESTS", default="40")),
         daily_pages=int(_env("PLICO_DAILY_PAGES", default="300")),
         max_pages_total=int(_env("PLICO_MAX_PAGES_TOTAL", default="5000")),
+        secret_key=_env("PLICO_SECRET_KEY"),
+        smtp_host=_env("SMTP_HOST"),
+        smtp_port=int(_env("SMTP_PORT", default="587")),
+        smtp_user=_env("SMTP_USER"),
+        smtp_password=_env("SMTP_PASSWORD"),
+        smtp_from=_env("SMTP_FROM", default="Plico <plico@localhost>"),
+        public_url=_env("PLICO_PUBLIC_URL", default="http://127.0.0.1:8000").rstrip("/"),
+        reminder_hour=int(_env("PLICO_REMINDER_HOUR", default="8")),
     )

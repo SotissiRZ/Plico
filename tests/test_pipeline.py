@@ -114,7 +114,7 @@ needs_db = pytest.mark.skipif("TEST_DATABASE_URL" not in os.environ, reason="Pos
 def fresh_db():
     """Base de test vide, au schéma courant. Supprime TOUTES les tables de TEST_DATABASE_URL."""
     connection = connect(os.environ["TEST_DATABASE_URL"])
-    connection.execute("DROP TABLE IF EXISTS usage_events, profiles, invitations, sessions, company_profile, "
+    connection.execute("DROP TABLE IF EXISTS reminder_log, jobs, usage_events, profiles, invitations, sessions, company_profile, "
                        "drafts, tasks, proposals, index_info, fiches, messages, conversations, chunks, documents, "
                        "projects, users, schema_migrations CASCADE")
     connection.commit()
@@ -157,7 +157,7 @@ def test_hybrid_search_reingest_and_project_isolation(sample_pdf):
 @needs_db
 def test_migration_moves_old_documents_into_a_project():
     with connect(os.environ["TEST_DATABASE_URL"]) as connection:
-        connection.execute("DROP TABLE IF EXISTS usage_events, profiles, invitations, sessions, company_profile, "
+        connection.execute("DROP TABLE IF EXISTS reminder_log, jobs, usage_events, profiles, invitations, sessions, company_profile, "
                        "drafts, tasks, proposals, index_info, fiches, messages, conversations, chunks, documents, "
                        "projects, users, schema_migrations CASCADE")
         # Schéma d'avant les projets, avec un document déjà indexé.
@@ -167,7 +167,7 @@ def test_migration_moves_old_documents_into_a_project():
         )
         connection.commit()
 
-        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        assert init_schema(connection, DIM) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         projects = list_projects(connection)
         assert [p["name"] for p in projects] == ["Documents importés"]
         assert projects[0]["document_count"] == 1
@@ -245,8 +245,8 @@ def web_client(tmp_path, generator=None, with_fakes=True):
     settings = Settings(os.environ["TEST_DATABASE_URL"], llm_model="fake", llm_api_key="",
                         embedding_model="gemini-embedding-001", embedding_dim=DIM)
     pdf_dir = tmp_path / "pdfs"
-    app = create_app(settings, pdf_dir=pdf_dir) if not with_fakes else create_app(
-        settings, HashEmbedder(), generator, pdf_dir)
+    app = create_app(settings, pdf_dir=pdf_dir, inline_jobs=True) if not with_fakes else create_app(
+        settings, HashEmbedder(), generator, pdf_dir, inline_jobs=True)
     client = TestClient(app)
     assert client.post("/api/auth/login", json={"email": TEST_EMAIL, "password": TEST_PASSWORD}).status_code == 200
     return client, pdf_dir
@@ -302,8 +302,11 @@ def test_web_upload_ask_and_delete_inside_a_project(sample_pdf, tmp_path):
     with sample_pdf.open("rb") as f:
         uploaded = client.post(f"/api/projects/{pid}/documents",
                                files={"file": ("rc.pdf", f, "application/pdf")})
-    assert uploaded.status_code == 200, uploaded.text
-    document_id = uploaded.json()["document_id"]
+    # Import en arrière-plan : la réponse est une tâche (exécutée ici dans la requête, en test).
+    assert uploaded.status_code == 202, uploaded.text
+    assert uploaded.json()["status"] == "done" and uploaded.json()["kind"] == "import"
+    document_id = uploaded.json()["result"]["document_id"]
+    assert not (pdf_dir / str(pid) / ".incoming").exists() or not any((pdf_dir / str(pid) / ".incoming").iterdir())
     assert (pdf_dir / str(pid) / "rc.pdf").is_file()  # rangé dans le dossier du projet
     assert client.get(f"/api/projects/{pid}/documents").json()[0]["filename"] == "rc.pdf"
     assert client.get(f"/api/projects/{other}/documents").json() == []
@@ -621,7 +624,7 @@ def test_web_turns_every_error_into_a_readable_message(sample_pdf, tmp_path, mon
 
     def client_with(generator, database_url=os.environ["TEST_DATABASE_URL"]):
         settings = Settings(database_url, embedding_dim=DIM)
-        app = web.create_app(settings, HashEmbedder(), generator, tmp_path / "pdfs")
+        app = web.create_app(settings, HashEmbedder(), generator, tmp_path / "pdfs", inline_jobs=True)
         client = TestClient(app, raise_server_exceptions=False)
         if database_url == os.environ["TEST_DATABASE_URL"]:  # base arrêtée : pas de connexion possible
             client.post("/api/auth/login", json={"email": TEST_EMAIL, "password": TEST_PASSWORD})
@@ -847,8 +850,8 @@ def test_web_fiche_is_stored_and_marked_stale_when_documents_change(sample_pdf, 
         client.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f, "application/pdf")})
 
     created = client.post(f"/api/projects/{pid}/fiche")
-    assert created.status_code == 200, created.text
-    body = created.json()
+    assert created.status_code == 202, created.text
+    body = created.json()["result"]
     assert body["labels"]["public"]["date_limite"] == "Date limite de dépôt"
     assert body["labels"]["prive"]["date_limite"] == "Date limite de remise"
     assert body["fiche"]["fields"]["date_limite"]["iso"] == "2026-12-15T10:00"
