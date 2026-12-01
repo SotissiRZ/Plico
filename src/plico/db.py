@@ -438,6 +438,28 @@ ALTER TABLE tasks ADD COLUMN required_count INT CHECK (required_count BETWEEN 1 
 """
 
 
+MIGRATION_16_EMAIL_ALERTS = """
+-- Alertes e-mail des portails : avis privés (venus des alertes d'UN compte), visibles de lui seul.
+ALTER TABLE notices ADD COLUMN owner_id BIGINT REFERENCES users(id) ON DELETE CASCADE;  -- NULL : avis public
+ALTER TABLE notices ADD COLUMN sender TEXT;  -- expéditeur de l'alerte, affiché avec l'avis
+-- Adresse d'alertes propre à chaque compte : alertes+<code>@domaine (code aléatoire).
+ALTER TABLE profiles ADD COLUMN alert_token TEXT UNIQUE;
+-- Alertes reçues (ou collées) : pour ne pas les lire deux fois, et pour les montrer à l'utilisateur.
+CREATE TABLE alert_emails (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    sender TEXT,
+    subject TEXT,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    notices INT NOT NULL DEFAULT 0,
+    error TEXT,
+    UNIQUE (user_id, message_id)
+);
+CREATE INDEX alert_emails_user_idx ON alert_emails (user_id, received_at DESC);
+"""
+
+
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
     """Applique les migrations manquantes ; renvoie les numéros appliqués."""
     migrations = [
@@ -456,6 +478,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (13, MIGRATION_13_WATCH_DIGEST_AND_PROJECTS),
         (14, MIGRATION_14_BID_DOSSIER),
         (15, MIGRATION_15_SEVERAL_DOCUMENTS_PER_PIECE),
+        (16, MIGRATION_16_EMAIL_ALERTS),
     ]
     connection.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations ("

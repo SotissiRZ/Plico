@@ -16,7 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from plico import accounts, actions, dossier, jobs, veille
+from plico import accounts, actions, alerts, dossier, jobs, veille
 from plico import db as store
 from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import Generator
@@ -185,6 +185,10 @@ class CompanyDocumentUpdate(BaseModel):
     label: str | None = Field(default=None, min_length=1, max_length=300)
     issued_on: date | None = None
     expires_on: date | None = None
+
+
+class PastedAlert(BaseModel):
+    text: str = Field(min_length=20, max_length=alerts.MAX_TEXT_CHARS)
 
 
 class WatchSettings(BaseModel):
@@ -782,7 +786,35 @@ def create_app(
                 "settings": {"enabled": profile["watch_enabled"], "countries": profile["watch_countries"],
                              "keywords": profile["watch_keywords"], "email": profile["watch_email"]},
                 "email_enabled": bool(settings.smtp_host),
-                "has_profile": bool(veille.watch_text(profile).strip()), "countries": list(veille.COUNTRIES)}
+                "has_profile": bool(veille.watch_text(profile).strip()), "countries": list(veille.COUNTRIES),
+                "alerts": {"address": alerts.alert_address(settings, alerts.ensure_token(connection, user["id"]))
+                           if settings.alert_address else None,
+                           "mailbox": bool(settings.imap_host), "recent": alerts.recent_alerts(connection, user["id"])}}
+
+    def _alert_job(connection, user: dict, payload: dict) -> JSONResponse:
+        _generator, own_key = generators.for_user(connection, user["id"])
+        if not own_key:
+            accounts.check_quota(connection, user, "ia", 1, limits)
+            accounts.record_usage(connection, user["id"], "ia")
+        return start(connection, user, None, "alert_import", payload)
+
+    @app.post("/api/veille/alerts")
+    def paste_alert(body: PastedAlert, user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
+        """Alerte collée depuis sa messagerie : avis extraits (privés), puis triés pour ce compte."""
+        return _alert_job(connection, user, {"text": body.text})
+
+    @app.post("/api/veille/alerts/file")
+    def upload_alert(file: UploadFile, user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
+        """Fichier .eml (« Enregistrer le message » dans la messagerie)."""
+        raw = file.file.read(alerts.MAX_EMAIL_BYTES + 1)
+        if len(raw) > alerts.MAX_EMAIL_BYTES:
+            raise HTTPException(413, "E-mail trop volumineux (2 Mo au plus)")
+        return _alert_job(connection, user, {"raw": raw.decode("utf-8", errors="replace")})
+
+    @app.post("/api/veille/alerts/address")
+    def renew_alert_address(user=Depends(current_user), connection=Depends(db)) -> dict:
+        """Nouvelle adresse d'alertes : l'ancienne ne marche plus (si elle a été divulguée)."""
+        return {"address": alerts.alert_address(settings, alerts.ensure_token(connection, user["id"], renew=True))}
 
     @app.put("/api/veille/settings")
     def watch_settings(body: WatchSettings, user=Depends(current_user), connection=Depends(db)) -> dict:

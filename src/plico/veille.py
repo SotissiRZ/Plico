@@ -58,7 +58,8 @@ COUNTRIES = {
     "Afrique de l'Ouest et du Centre (régional)": "Western and Central Africa",
 }
 FROM_BANK = {bank: name for name, bank in COUNTRIES.items()}
-SOURCES = {"banque_mondiale": "Banque mondiale", "dgcmef_bf": "Burkina Faso — Quotidien des marchés publics"}
+SOURCES = {"banque_mondiale": "Banque mondiale", "dgcmef_bf": "Burkina Faso — Quotidien des marchés publics",
+           "alerte_email": "Alerte e-mail d'un portail"}
 
 
 class SourceBlocked(Exception):
@@ -286,10 +287,10 @@ def _save(connection: psycopg.Connection, source: str, notices: list[dict]) -> i
     for notice in notices:
         row = connection.execute(
             "INSERT INTO notices (source, external_id, title, buyer, country, notice_type, reference, published_on, "
-            "deadline, url, page, summary, verified) VALUES (%(source)s, %(external_id)s, %(title)s, %(buyer)s, "
-            "%(country)s, %(notice_type)s, %(reference)s, %(published_on)s, %(deadline)s, %(url)s, %(page)s, "
-            "%(summary)s, %(verified)s) ON CONFLICT (source, external_id) DO NOTHING RETURNING id",
-            {**notice, "source": source}).fetchone()
+            "deadline, url, page, summary, verified, owner_id, sender) VALUES (%(source)s, %(external_id)s, %(title)s, "
+            "%(buyer)s, %(country)s, %(notice_type)s, %(reference)s, %(published_on)s, %(deadline)s, %(url)s, %(page)s, "
+            "%(summary)s, %(verified)s, %(owner_id)s, %(sender)s) ON CONFLICT (source, external_id) DO NOTHING RETURNING id",
+            {"owner_id": None, "sender": None, **notice, "source": source}).fetchone()
         added += row is not None
     connection.commit()
     return added
@@ -378,7 +379,9 @@ def match_user(connection: psycopg.Connection, user_id: int, profile: dict, embe
             """SELECT n.id, n.title, n.buyer, n.country, n.notice_type, n.deadline, n.summary,
                       1 - (n.embedding <=> %(v)s) AS similarity
                FROM notices n
-               WHERE n.embedding IS NOT NULL AND n.country = ANY(%(countries)s)
+               WHERE n.embedding IS NOT NULL
+                 -- avis publics des pays visés, et toutes les alertes de ce compte (avis privés)
+                 AND (n.owner_id IS NULL AND n.country = ANY(%(countries)s) OR n.owner_id = %(user)s)
                  AND (n.deadline IS NULL OR n.deadline > now())
                  AND NOT EXISTS (SELECT 1 FROM notice_matches m WHERE m.user_id = %(user)s AND m.notice_id = n.id)
                ORDER BY n.embedding <=> %(v)s LIMIT %(limit)s""",
@@ -415,8 +418,8 @@ def matches(connection: psycopg.Connection, user_id: int, days: int = 30) -> lis
     with connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(
             """SELECT n.id, n.source, n.title, n.buyer, n.country, n.notice_type, n.reference, n.published_on,
-                      n.deadline, n.url, n.page, n.verified, m.score, m.similarity, m.reasons, m.blockers, m.created_at,
-                      m.project_id
+                      n.deadline, n.url, n.page, n.verified, n.sender, m.score, m.similarity, m.reasons, m.blockers,
+                      m.created_at, m.project_id
                FROM notice_matches m JOIN notices n ON n.id = m.notice_id
                WHERE m.user_id = %s AND NOT m.dismissed AND m.created_at > now() - make_interval(days => %s)
                  AND (n.deadline IS NULL OR n.deadline > now())
@@ -520,7 +523,9 @@ def notice_document(fetcher: Fetcher, notice: dict) -> tuple[str, bytes]:
                            fl="id,notice_text").json().get("procnotices") or []
         if rows and rows[0].get("notice_text"):
             body = _html_paragraphs(rows[0]["notice_text"])
-    header = [f"Source : {SOURCES.get(notice['source'], notice['source'])} — {notice['url']}",
+    header = [f"Source : {SOURCES.get(notice['source'], notice['source'])}"
+              + (f" — {notice['url']}" if notice.get("url") else "")
+              + (f" (reçue de {notice['sender']})" if notice.get("sender") else ""),
               f"Pays : {notice.get('country') or '?'} · Acheteur : {notice.get('buyer') or '?'}",
               f"Référence : {notice.get('reference') or '?'} · Type : {notice.get('notice_type') or '?'}",
               "Date limite : " + (f"{notice['deadline'].astimezone():%d/%m/%Y %H:%M}" if notice.get("deadline") else "?")]
@@ -530,7 +535,7 @@ def notice_document(fetcher: Fetcher, notice: dict) -> tuple[str, bytes]:
 def get_notice(connection: psycopg.Connection, notice_id: int) -> dict | None:
     with connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute("SELECT id, source, external_id, title, buyer, country, notice_type, reference, deadline, "
-                              "url, page, summary FROM notices WHERE id = %s", (notice_id,)).fetchone()
+                              "url, page, summary, owner_id, sender FROM notices WHERE id = %s", (notice_id,)).fetchone()
 
 
 def source_status(connection: psycopg.Connection) -> list[dict]:

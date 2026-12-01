@@ -2174,7 +2174,8 @@ async function renderDossier() {
 const scoreClass = (score) => score == null ? "" : score >= 70 ? "high" : score >= 40 ? "mid" : "";
 
 function noticeCard(m) {
-  const sourceLabel = {banque_mondiale: "Banque mondiale", dgcmef_bf: "Quotidien des marchés publics (Burkina)"}[m.source] || m.source;
+  const sourceLabel = m.source === "alerte_email" ? `Alerte e-mail${m.sender ? ` de ${m.sender}` : ""}`
+    : {banque_mondiale: "Banque mondiale", dgcmef_bf: "Quotidien des marchés publics (Burkina)"}[m.source] || m.source;
   const reasons = (m.reasons || []).map((r) => `<li>${esc(r)}</li>`).join("");
   const blockers = (m.blockers || []).map((b) => `<li class="blocker">⚠ ${esc(b)}</li>`).join("");
   return `<article class="notice-card" data-notice="${m.id}">
@@ -2189,7 +2190,7 @@ function noticeCard(m) {
       <div class="notice-actions">
         ${m.project_id ? `<a href="#/p/${m.project_id}">Ouvrir le projet →</a>`
           : `<button type="button" class="primary compact" data-create="${m.id}">Créer le projet</button>`}
-        <a href="${esc(m.url)}" target="_blank" rel="noopener">Voir l'avis ↗</a>
+        ${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">Voir l'avis ↗</a>` : ""}
         <button type="button" class="link" data-dismiss="${m.id}">Masquer</button></div>
     </div></article>`;
 }
@@ -2253,6 +2254,24 @@ async function renderVeille() {
         <input id="watch-keywords" maxlength="1000" value="${esc(s.keywords || "")}" placeholder="maintenance informatique, réseaux, fourniture de matériel…"></label>
       <div class="dialog-actions" style="justify-content:flex-start"><button class="primary" id="watch-save">Enregistrer</button></div>
     </details>
+    <details class="panel" style="margin-top:12px" id="alerts-box">
+      <summary style="margin:0"><b>Alertes e-mail des portails</b> <span class="muted">· pour les portails qui n'ouvrent pas
+        leurs données (Maroc, Sénégal, Côte d'Ivoire…) : ils envoient des alertes à leurs abonnés</span></summary>
+      ${data.alerts.address ? `<p style="font-size:13.5px">Ton adresse d'alertes : <code id="alert-address">${esc(data.alerts.address)}</code>
+          <button type="button" class="compact" id="alert-copy">Copier</button>
+          <button type="button" class="link" id="alert-renew">Nouvelle adresse</button><br>
+          <span class="muted">Abonne-la aux alertes des portails, ou fais suivre automatiquement tes alertes vers elle.
+          Les avis reçus ne sont visibles que de toi.</span></p>`
+        : `<p class="muted" style="font-size:13px">La relève automatique d'une boîte d'alertes n'est pas encore configurée sur
+          ce serveur. En attendant, colle ici une alerte reçue dans ta messagerie.</p>`}
+      <textarea id="alert-text" rows="5" placeholder="Colle ici le texte d'une alerte (ou le message complet, avec ses en-têtes)"></textarea>
+      <div class="suivi-actions"><button id="alert-paste">Analyser l'alerte</button>
+        <label class="muted" style="font-size:13px">ou un fichier .eml : <input type="file" id="alert-file" accept=".eml,message/rfc822"></label>
+        <span class="muted" id="alert-status"></span></div>
+      ${data.alerts.recent.length ? `<h2 style="margin-top:14px">Dernières alertes lues</h2><ul class="source-list">
+        ${data.alerts.recent.map((a) => `<li>${esc(formatDate(a.received_at))} · ${esc(a.sender || "alerte collée")} · ${esc(a.subject || "")}
+          · ${a.error ? `<span class="err">${esc(a.error)}</span>` : `${a.notices} avis`}</li>`).join("")}</ul>` : ""}
+    </details>
     <div class="suivi-actions"><button id="watch-run" ${s.enabled && data.has_profile ? "" : "disabled"}>Lancer la veille maintenant</button>
       <span class="muted" id="watch-status"></span></div>
     ${good.length ? good.map(noticeCard).join("")
@@ -2280,6 +2299,32 @@ async function renderVeille() {
       showNotice(`Veille terminée : ${result.scored} avis noté(s).`);
       renderVeille();
     } catch (error) { showError(error.message); e.target.disabled = false; $("#watch-status").textContent = ""; }
+  });
+  const analyse = async (request) => {
+    $("#alert-status").innerHTML = `<span class="spinner"></span>Lecture de l'alerte…`;
+    try {
+      const result = await runJob(...request);
+      showNotice(`${result.added} nouvel(s) avis lu(s) dans l'alerte, ${result.scored} noté(s).`);
+      renderVeille();
+    } catch (error) { showError(error.message); $("#alert-status").textContent = ""; }
+  };
+  $("#alert-paste").addEventListener("click", () => {
+    const text = $("#alert-text").value.trim();
+    if (text.length < 20) return showError("Colle d'abord le texte d'une alerte.");
+    analyse(["/api/veille/alerts", {method: "POST", json: {text}}]);
+  });
+  $("#alert-file").addEventListener("change", (e) => {
+    if (!e.target.files[0]) return;
+    const form = new FormData();
+    form.append("file", e.target.files[0]);
+    analyse(["/api/veille/alerts/file", {method: "POST", body: form}]);
+  });
+  $("#alert-copy")?.addEventListener("click", () =>
+    navigator.clipboard?.writeText($("#alert-address").textContent).then(() => showNotice("Adresse copiée.")));
+  $("#alert-renew")?.addEventListener("click", async () => {
+    if (!confirm("Créer une nouvelle adresse ? L'ancienne ne recevra plus rien : pense à mettre à jour tes abonnements.")) return;
+    try { await api("/api/veille/alerts/address", {method: "POST"}); } catch (error) { return showError(error.message); }
+    renderVeille();
   });
   $("#main").onclick = async (e) => {  // un seul gestionnaire, même si la page est redessinée
     if (e.target.dataset?.create) return createFromNotice(e.target);

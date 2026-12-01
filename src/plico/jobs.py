@@ -29,7 +29,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from plico import accounts, actions, dossier, veille
+from plico import accounts, actions, alerts, dossier, veille
 from plico import db as store
 from plico.config import Settings
 from plico.errors import AppError, ServiceUnavailable, explain
@@ -43,6 +43,7 @@ LOCK_MINUTES = 30  # au-delà, la tâche « en cours » est considérée comme a
 IDLE_SECONDS = 1.0
 REMINDER_CHECK_SECONDS = 600
 VEILLE_CHECK_SECONDS = 600
+ALERTS_CHECK_SECONDS = 600
 _COLUMNS = "id, user_id, project_id, kind, status, result, error, attempts, created_at, started_at, finished_at"
 
 
@@ -108,7 +109,7 @@ class Worker:
         self.embedder_factory = embedder_factory  # fonction -> embedder de Plico
         self.generators = generators  # keys.GeneratorResolver
         self.fetcher_factory, self.sources_factory = fetcher_factory, sources_factory
-        self.last_reminder_check = self.last_veille_check = 0.0
+        self.last_reminder_check = self.last_veille_check = self.last_alerts_check = 0.0
 
     # --- Les traitements -------------------------------------------------------------
 
@@ -176,9 +177,38 @@ class Worker:
             accounts.record_usage(connection, job["user_id"], "ia")
         return {"suggested": count}
 
+    def _alert_import(self, connection, job: dict) -> dict:
+        """Alerte collée (ou fichier .eml) : avis extraits pour ce compte, puis tri aussitôt."""
+        generator, _own_key = self.generators.for_user(connection, job["user_id"])
+        payload = job["payload"]
+        email = (alerts.parse_email(payload["raw"].encode("utf-8", errors="replace")) if payload.get("raw")
+                 else alerts.pasted_email(payload["text"]))
+        added = alerts.ingest(connection, job["user_id"], email, generator, self.embedder_factory())
+        scored = veille.match_user(connection, job["user_id"], actions.get_profile(connection, job["user_id"]),
+                                   self.embedder_factory(), generator)
+        return {"added": added, "scored": scored}
+
+    def check_alerts(self, connection: psycopg.Connection) -> None:
+        """Relève la boîte des alertes e-mail (si elle est configurée), puis trie pour les comptes concernés."""
+        if not self.settings.imap_host or time.monotonic() - self.last_alerts_check < ALERTS_CHECK_SECONDS:
+            return
+        self.last_alerts_check = time.monotonic()
+        try:
+            added = alerts.poll_mailbox(connection, self.settings, self.generators.platform(), self.embedder_factory())
+        except Exception:
+            connection.rollback()
+            log.exception("Relève des alertes e-mail interrompue")
+            return
+        for user_id, count in added.items():
+            if count:
+                generator, _own_key = self.generators.for_user(connection, user_id)
+                veille.match_user(connection, user_id, actions.get_profile(connection, user_id),
+                                  self.embedder_factory(), generator)
+
     def run(self, connection: psycopg.Connection, job: dict) -> None:
         handlers = {"import": self._import, "fiche": self._fiche, "veille": self._veille,
-                    "notice_import": self._notice_import, "bid_match": self._bid_match}
+                    "notice_import": self._notice_import, "bid_match": self._bid_match,
+                    "alert_import": self._alert_import}
         try:
             result = handlers[job["kind"]](connection, job)
         except Exception as error:
@@ -236,6 +266,7 @@ class Worker:
                     while not stop.is_set():
                         if not self.run_once(connection):
                             self.check_veille(connection)
+                            self.check_alerts(connection)
                             self.check_reminders(connection)
                             stop.wait(IDLE_SECONDS)
             except psycopg.OperationalError as error:  # base arrêtée : on attend qu'elle revienne

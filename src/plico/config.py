@@ -57,6 +57,13 @@ class Settings:
     public_url: str = "http://127.0.0.1:8000"  # adresse du site, pour les liens dans les e-mails
     reminder_hour: int = 8  # heure locale du récapitulatif quotidien
     veille_hour: int = 6  # heure locale de la collecte quotidienne des avis (avant les rappels)
+    # Boîte des alertes e-mail des portails (IMAP). Vide : seules les alertes collées sont lues.
+    alert_address: str = ""  # alertes@ton-domaine.com ; chaque compte reçoit alertes+code@ton-domaine.com
+    imap_host: str = ""
+    imap_port: int = 993
+    imap_user: str = ""
+    imap_password: str = ""
+    imap_folder: str = "INBOX"
 
     @property
     def limits(self) -> dict[str, int]:
@@ -113,4 +120,10 @@ def load_settings() -> Settings:
         public_url=_env("PLICO_PUBLIC_URL", default="http://127.0.0.1:8000").rstrip("/"),
         reminder_hour=int(_env("PLICO_REMINDER_HOUR", default="8")),
         veille_hour=int(_env("PLICO_VEILLE_HOUR", default="6")),
+        alert_address=_env("PLICO_ALERT_ADDRESS"),
+        imap_host=_env("IMAP_HOST"),
+        imap_port=int(_env("IMAP_PORT", default="993")),
+        imap_user=_env("IMAP_USER"),
+        imap_password=_env("IMAP_PASSWORD"),
+        imap_folder=_env("IMAP_FOLDER", default="INBOX"),
     )
