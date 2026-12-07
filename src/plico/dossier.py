@@ -14,7 +14,6 @@ dire si le dossier est prêt, et l'exporter.
 """
 import io
 import re
-import shutil
 import uuid
 import zipfile
 from datetime import date, datetime
@@ -28,6 +27,7 @@ from pydantic import BaseModel, Field, ValidationError
 from plico import actions
 from plico.errors import AppError
 from plico.export import draft_to_docx
+from plico.storage import Storage
 
 DOCUMENT_KINDS = {
     "registre_commerce": "Registre du commerce, immatriculation",
@@ -58,17 +58,30 @@ SIGNATURES = {".pdf": (b"%PDF",), ".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff
               ".docx": (b"PK\x03\x04",), ".xlsx": (b"PK\x03\x04",), ".doc": (b"\xd0\xcf\x11\xe0",)}
 
 
-def check_signature(path: Path, extension: str) -> None:
-    with path.open("rb") as file:
-        head = file.read(8)
-    if not any(head.startswith(signature) for signature in SIGNATURES.get(extension, (b"",))):
-        path.unlink(missing_ok=True)
+def check_signature(data: bytes, extension: str) -> None:
+    if not any(data.startswith(signature) for signature in SIGNATURES.get(extension, (b"",))):
         raise AppError(f"Le contenu de ce fichier ne correspond pas à un fichier {extension[1:].upper()}.", 422)
 
 
-def company_dir(root: Path, user_id: int) -> Path:
-    """Rangées avec les PDF des projets (même volume, mêmes sauvegardes), à part par compte."""
-    return root / "_entreprises" / str(user_id)
+def read_limited(content, limit: int, too_big: str) -> bytes:
+    """Lit un fichier envoyé par blocs, et s'arrête dès qu'il dépasse la limite (sans tout charger)."""
+    data = bytearray()
+    while block := content.read(1024 * 1024):
+        data += block
+        if len(data) > limit:
+            raise AppError(too_big, 413)
+    if not data:
+        raise AppError("Le fichier est vide.", 422)
+    return bytes(data)
+
+
+def company_prefix(user_id: int) -> str:
+    """Rangées avec les PDF des projets (même stockage, mêmes sauvegardes), à part par compte."""
+    return f"_entreprises/{user_id}"
+
+
+def company_key(document: dict) -> str:
+    return f"{company_prefix(document['user_id'])}/{document['stored_name']}"
 
 
 # --- Validité : lue dans l'exigence, calculée par le code ----------------------------------
@@ -128,7 +141,7 @@ def get_company_document(connection: psycopg.Connection, document_id: int) -> di
         return cursor.execute(f"SELECT {_DOC_COLUMNS} FROM company_documents WHERE id = %s", (document_id,)).fetchone()
 
 
-def add_company_document(connection: psycopg.Connection, root: Path, user_id: int, kind: str, label: str,
+def add_company_document(connection: psycopg.Connection, storage: Storage, user_id: int, kind: str, label: str,
                          filename: str, content, issued_on: date | None, expires_on: date | None) -> dict:
     """Range le fichier (lu par blocs, taille limitée) puis l'enregistre."""
     if kind not in DOCUMENT_KINDS:
@@ -138,22 +151,12 @@ def add_company_document(connection: psycopg.Connection, root: Path, user_id: in
         raise AppError("Formats acceptés : PDF, image (JPG, PNG), Word, Excel.", 422)
     used = connection.execute("SELECT coalesce(sum(size), 0) FROM company_documents WHERE user_id = %s",
                               (user_id,)).fetchone()[0]
-    folder = company_dir(root, user_id)
-    folder.mkdir(parents=True, exist_ok=True)
+    limit = min(MAX_FILE_MB * 1024 * 1024, max(MAX_TOTAL_MB * 1024 * 1024 - used, 0))
+    data = read_limited(content, limit, f"Fichier trop volumineux ({MAX_FILE_MB} Mo par pièce, {MAX_TOTAL_MB} Mo en tout).")
+    check_signature(data, extension)
     stored = f"{uuid.uuid4().hex}{extension}"  # jamais le nom envoyé : pas de chemin piégé
-    size = 0
-    with (folder / stored).open("wb") as out:
-        while block := content.read(1024 * 1024):
-            size += len(block)
-            if size > MAX_FILE_MB * 1024 * 1024 or used + size > MAX_TOTAL_MB * 1024 * 1024:
-                out.close()
-                (folder / stored).unlink(missing_ok=True)
-                raise AppError(f"Fichier trop volumineux ({MAX_FILE_MB} Mo par pièce, {MAX_TOTAL_MB} Mo en tout).", 413)
-            out.write(block)
-    if size == 0:
-        (folder / stored).unlink(missing_ok=True)
-        raise AppError("Le fichier est vide.", 422)
-    check_signature(folder / stored, extension)
+    size = len(data)
+    storage.write(f"{company_prefix(user_id)}/{stored}", data)
     with connection.cursor(row_factory=dict_row) as cursor:
         document = cursor.execute(
             f"INSERT INTO company_documents (user_id, kind, label, filename, stored_name, size, issued_on, expires_on) "
@@ -175,16 +178,16 @@ def update_company_document(connection: psycopg.Connection, document_id: int, **
     return get_company_document(connection, document_id)
 
 
-def delete_company_document(connection: psycopg.Connection, root: Path, document: dict) -> None:
+def delete_company_document(connection: psycopg.Connection, storage: Storage, document: dict) -> None:
     connection.execute("DELETE FROM company_documents WHERE id = %s", (document["id"],))
     connection.commit()
-    (company_dir(root, document["user_id"]) / document["stored_name"]).unlink(missing_ok=True)
+    storage.delete(company_key(document))
 
 
 # --- Dossier d'un projet ----------------------------------------------------------------------
 
-def attachment_dir(pdf_dir: Path, project_id: int) -> Path:
-    return pdf_dir / str(project_id) / ".pieces"
+def attachment_prefix(project_id: int) -> str:
+    return f"{project_id}/.pieces"
 
 
 def required_from_text(text: str) -> int:
@@ -242,11 +245,11 @@ def get_provider(connection: psycopg.Connection, provider_id: int) -> dict | Non
                               "FROM task_providers WHERE id = %s", (provider_id,)).fetchone()
 
 
-def remove_provider(connection: psycopg.Connection, pdf_dir: Path, project_id: int, provider: dict) -> None:
+def remove_provider(connection: psycopg.Connection, storage: Storage, project_id: int, provider: dict) -> None:
     connection.execute("DELETE FROM task_providers WHERE id = %s", (provider["id"],))
     connection.commit()
     if provider["attachment_name"]:
-        attachment_path(pdf_dir, project_id, provider).unlink(missing_ok=True)
+        storage.delete(attachment_key(storage, project_id, provider))
 
 
 def confirm_provider(connection: psycopg.Connection, provider_id: int) -> None:
@@ -389,11 +392,11 @@ def _slug(text: str) -> str:
     return re.sub(r"[^\w\- ]+", "", text, flags=re.UNICODE).strip()[:70] or "piece"
 
 
-def attachment_path(pdf_dir: Path, project_id: int, provider: dict) -> Path:
-    folder = attachment_dir(pdf_dir, project_id)
-    path = folder / f"{provider['task_id']}-{provider['id']}-{provider['attachment_name']}"
-    legacy = folder / f"{provider['task_id']}-{provider['attachment_name']}"  # fichiers d'avant la migration 15
-    return path if path.is_file() or not legacy.is_file() else legacy
+def attachment_key(storage: Storage, project_id: int, provider: dict) -> str:
+    folder = attachment_prefix(project_id)
+    key = f"{folder}/{provider['task_id']}-{provider['id']}-{provider['attachment_name']}"
+    legacy = f"{folder}/{provider['task_id']}-{provider['attachment_name']}"  # fichiers d'avant la migration 15
+    return key if storage.exists(key) or not storage.exists(legacy) else legacy
 
 
 def bordereau(project: dict, state: dict) -> bytes:
@@ -428,7 +431,7 @@ def _letter(index: int, count: int) -> str:
     return "abcdefghijklmnopqrst"[index] if count > 1 else ""
 
 
-def export_zip(connection: psycopg.Connection, project: dict, root: Path, pdf_dir: Path) -> bytes:
+def export_zip(connection: psycopg.Connection, project: dict, storage: Storage) -> bytes:
     """Le dossier en ZIP : bordereau, puis les documents numérotés dans l'ordre de la checklist."""
     state = readiness(connection, project)
     documents = {d["id"]: d for d in list_company_documents(connection, project["owner_id"])}
@@ -441,45 +444,33 @@ def export_zip(connection: psycopg.Connection, project: dict, root: Path, pdf_di
                 prefix = f"{number:02d}{_letter(index, len(piece['providers']))} - {_slug(piece['label'])}"
                 if item["type"] == "piece":
                     document = documents[item["ref"]]
-                    path = company_dir(root, project["owner_id"]) / document["stored_name"]
-                    if path.is_file():
-                        archive.write(path, prefix + Path(document["filename"]).suffix.lower())
+                    if storage.exists(company_key(document)):
+                        archive.writestr(prefix + Path(document["filename"]).suffix.lower(),
+                                         storage.read(company_key(document)))
                 elif item["type"] == "document":
                     draft = drafts[item["ref"]]
                     archive.writestr(prefix + ".docx", draft_to_docx(draft["title"], draft["content"]))
                 else:
-                    path = attachment_path(pdf_dir, project["id"], {"id": item["id"], "task_id": piece["task_id"],
-                                                                     "attachment_name": item["label"]})
-                    if path.is_file():
-                        archive.write(path, prefix + path.suffix.lower())
+                    key = attachment_key(storage, project["id"], {"id": item["id"], "task_id": piece["task_id"],
+                                                                  "attachment_name": item["label"]})
+                    if storage.exists(key):
+                        archive.writestr(prefix + Path(key).suffix.lower(), storage.read(key))
     return buffer.getvalue()
 
 
-def save_attachment(connection: psycopg.Connection, pdf_dir: Path, project_id: int, task_id: int,
+def save_attachment(connection: psycopg.Connection, storage: Storage, project_id: int, task_id: int,
                     filename: str, content) -> int:
     """Fichier propre à ce marché (offre financière signée, caution…), ajouté aux documents de la pièce."""
-    name = Path(filename).name[:150]
+    name = Path(filename).name.replace("\\", "_")[:150]
     if Path(name).suffix.lower() not in ALLOWED_EXTENSIONS:
         raise AppError("Formats acceptés : PDF, image (JPG, PNG), Word, Excel.", 422)
-    folder = attachment_dir(pdf_dir, project_id)
-    folder.mkdir(parents=True, exist_ok=True)
-    temporary, size = folder / f".{uuid.uuid4().hex}", 0
-    with temporary.open("wb") as out:
-        while block := content.read(1024 * 1024):
-            size += len(block)
-            if size > MAX_FILE_MB * 1024 * 1024:
-                out.close()
-                temporary.unlink(missing_ok=True)
-                raise AppError(f"Fichier trop volumineux ({MAX_FILE_MB} Mo au plus).", 413)
-            out.write(block)
-    if size == 0:
-        temporary.unlink(missing_ok=True)
-        raise AppError("Le fichier est vide.", 422)
-    check_signature(temporary, Path(name).suffix.lower())
+    data = read_limited(content, MAX_FILE_MB * 1024 * 1024, f"Fichier trop volumineux ({MAX_FILE_MB} Mo au plus).")
+    check_signature(data, Path(name).suffix.lower())
     provider_id = add_provider(connection, task_id, attachment_name=name)
-    temporary.rename(folder / f"{task_id}-{provider_id}-{name}")
+    try:
+        storage.write(f"{attachment_prefix(project_id)}/{task_id}-{provider_id}-{name}", data)
+    except Exception:  # stockage indisponible : pas de pièce enregistrée sans son fichier
+        connection.execute("DELETE FROM task_providers WHERE id = %s", (provider_id,))
+        connection.commit()
+        raise
     return provider_id
-
-
-def remove_user_files(root: Path, user_id: int) -> None:
-    shutil.rmtree(company_dir(root, user_id), ignore_errors=True)

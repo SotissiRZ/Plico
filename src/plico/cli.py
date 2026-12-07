@@ -1,6 +1,7 @@
 import argparse
 import getpass
 import logging
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,29 @@ from plico.ingest import ingest_pdf, reindex
 from plico.providers import make_embedder, make_generator
 from plico.retrieve import SearchResult, hybrid_search
 from plico.verify import STATUS_LABELS, Check
+
+
+def check_storage(settings) -> None:
+    """Avant la mise en ligne : écrit, relit et efface un fichier d'essai ; dit comment partiront les e-mails."""
+    import uuid
+
+    from plico.backup import backup_storage
+    from plico.storage import make_storage
+
+    try:
+        targets = [("Fichiers", make_storage(settings)), ("Sauvegardes", backup_storage(settings))]
+    except ValueError as error:
+        raise AppError(str(error)) from error
+    for label, storage in targets:
+        key = f"_essai/{uuid.uuid4().hex}.txt"
+        storage.write(key, b"Plico")
+        ok = storage.read(key) == b"Plico"
+        storage.delete_prefix("_essai")  # le fichier d'essai, et son dossier en stockage local
+        where = f"bucket {storage.bucket}" if storage.kind == "s3" else f"dossier {storage.root}"
+        print(f"{label} : {'OK' if ok else 'ÉCHEC'} ({where})")
+    mail = ("API de Brevo" if settings.brevo_api_key else f"SMTP {settings.smtp_host}" if settings.smtp_host
+            else "écrits dans le journal (aucun service configuré)")
+    print(f"E-mails : {mail}, expéditeur {settings.smtp_from}")
 
 
 def pdf_paths(inputs: list[str]) -> list[Path]:
@@ -157,7 +181,8 @@ def run() -> None:
     fiche = commands.add_parser("fiche", help="Génère la fiche de synthèse d'un projet")
     fiche.add_argument("--project", type=int, required=True)
     serve = commands.add_parser("serve", help="Lance l'interface web")
-    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")),
+                       help="Port d'écoute (par défaut : la variable PORT, fournie par Railway, sinon 8000)")
     serve.add_argument("--host", default="127.0.0.1",
                        help="0.0.0.0 pour l'ouvrir aux autres appareils (ou à un conteneur Docker)")
     serve.add_argument("--no-worker", action="store_true",
@@ -168,6 +193,8 @@ def run() -> None:
     watch.add_argument("--user", help="E-mail du compte à trier (par défaut : tous ceux qui ont activé la veille)")
     commands.add_parser("worker", help="Traitements en arrière-plan (import, fiche) et rappels par e-mail")
     commands.add_parser("secret-key", help="Génère une clé PLICO_SECRET_KEY (chiffrement des clés d'IA)")
+    commands.add_parser("backup", help="Sauvegarde la base (pg_dump) dans le stockage des sauvegardes (R2 ou backups/)")
+    commands.add_parser("check-storage", help="Vérifie le stockage des fichiers et l'envoi d'e-mails configurés")
     args = parser.parse_args()
 
     if args.command == "secret-key":
@@ -175,6 +202,17 @@ def run() -> None:
 
         print(f"PLICO_SECRET_KEY={new_secret_key()}")
         print("À mettre dans .env. Si elle change, les clés d'IA déjà enregistrées devront être ressaisies.")
+        return
+    if args.command == "backup":
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
+        from plico.backup import run_backup
+
+        report = run_backup(load_settings())
+        print(f"Sauvegarde enregistrée : {report['key']} ({report['size'] // 1024} Ko), "
+              f"{report['removed']} ancienne(s) supprimée(s).")
+        return
+    if args.command == "check-storage":
+        check_storage(load_settings())
         return
     if args.command == "veille":
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s - %(message)s")

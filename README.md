@@ -6,7 +6,7 @@
 
 - **Dossier de réponse** : « Mes pièces » (documents permanents avec leurs dates), rapprochement de chaque pièce exigée avec un ou plusieurs documents (suggéré par l'IA, confirmé par l'utilisateur), validité vérifiée à la date limite, « prêt à déposer », export ZIP avec bordereau, dépôt déclaré par l'utilisateur
 - **Veille des appels d'offres** : chaque matin, collecte des avis en ligne (Banque mondiale pour le Maroc et l'Afrique francophone ; Quotidien des marchés publics du Burkina Faso, lu par le modèle et vérifié page par page ; alertes e-mail des portails, reçues sur une adresse propre à chaque compte ou collées), puis tri selon « Mon entreprise » : note sur 100, raisons et points bloquants ; e-mail du matin avec les meilleurs avis ; « Créer le projet » depuis un avis (avis importé, fiche lancée, premières tâches)
-- **Prêt pour la production** : traitements longs (import, OCR, fiche) en arrière-plan par un worker, rappels d'échéances par e-mail, clé d'IA personnelle chiffrée (sans quota), image Docker, HTTPS automatique (Caddy), sauvegardes quotidiennes
+- **Prêt pour la production** : traitements longs (import, OCR, fiche) en arrière-plan par un worker, rappels d'échéances par e-mail, clé d'IA personnelle chiffrée (sans quota), image Docker, HTTPS automatique (Caddy ou Railway), fichiers sur le disque ou dans un stockage objet (Cloudflare R2), e-mails par SMTP ou par l'API de Brevo, sauvegardes quotidiennes
 - **Comptes** : inscription sur invitation (bêta fermée) avec acceptation des conditions, connexion par e-mail et mot de passe ; chaque utilisateur ne voit que ses projets et leurs données ; quotas par jour ; mot de passe oublié (lien par e-mail) ; appareils connectés (déconnecter l'un ou tous) ; export de toutes ses données (ZIP) ; suppression du compte et de toutes ses données ; pages « Conditions d'utilisation » et « Confidentialité » (modèles à compléter)
 - **Administration** : comptes et leur activité (jamais le contenu des projets), désactiver ou réactiver un compte, lien de nouveau mot de passe, invitations, journal de sécurité
 - **Protections** : limites par adresse IP, refus des requêtes venues d'autres sites, taille des requêtes bornée, contenu réel des fichiers vérifié, mots de passe trop faciles refusés, journal de sécurité, ménage automatique des données périmées
@@ -40,7 +40,7 @@
 | 4b. Actions | Rédaction de documents (export Word), aide au go / no-go, profil de l'entreprise | Fait |
 | 5a. Comptes | Invitations, connexion, cloisonnement par compte, quotas, suppression du compte | Fait |
 | 5b. Production | Image Docker, HTTPS, traitements en arrière-plan, rappels par e-mail, sauvegardes, clé d'IA personnelle | Fait |
-| 5c. Mise en ligne | Serveur avec Docker, nom de domaine, service d'e-mails, déploiement | Plus tard |
+| 5c. Mise en ligne | Railway (application, worker, sauvegarde planifiée), fichiers dans Cloudflare R2, e-mails par Brevo | Prêt ; déploiement à faire |
 | 6a. Veille : collecte et tri | Avis en ligne (Banque mondiale, Quotidien du Burkina), tri par compte, page Veille | Fait |
 | 6b. Veille : récapitulatif | E-mail du matin, « Créer le projet » depuis un avis | Fait |
 | 6c. Dossier de réponse | Pièces permanentes, assemblage, « prêt à déposer » (dépôt par l'utilisateur) | Fait |
@@ -63,7 +63,7 @@ python -m plico create-admin ton@email   # le premier compte (reprend les projet
 
 ## Développement local
 
-`python -m plico serve` lance aussi le worker (import, fiche, rappels) : une seule commande suffit en développement. Les e-mails de rappel sont écrits dans le journal du serveur tant que `SMTP_HOST` est vide.
+`python -m plico serve` lance aussi le worker (import, fiche, rappels) : une seule commande suffit en développement. Les e-mails sont écrits dans le journal du serveur tant qu'aucun service d'e-mails n'est configuré (`BREVO_API_KEY` ou `SMTP_HOST`).
 
 > ⚠ Identifiants **de développement uniquement**, pour la base locale. Ne jamais les réutiliser en ligne : sur un serveur, crée l'administrateur avec `create-admin` et un vrai mot de passe, et change le mot de passe de PostgreSQL.
 
@@ -82,7 +82,7 @@ $env:DATABASE_URL="postgresql://ao:ao@localhost:5435/ao"; $env:PYTHONPATH="src"
 .venv\Scripts\python -m plico serve
 ```
 
-Mot de passe oublié en local : sans `SMTP_HOST`, le lien apparaît dans le journal du serveur (la console de `plico serve`).
+Mot de passe oublié en local : sans service d'e-mails, le lien apparaît dans le journal du serveur (la console de `plico serve`).
 
 Pour recréer le compte administrateur sur une base neuve : `python -m plico create-admin admin@plico.test`, puis taper `plico-dev-2026` deux fois.
 
@@ -110,7 +110,7 @@ L'onglet **Suivi** regroupe l'échéancier, les pièces à fournir et les autres
 
 Depuis l'onglet Suivi, « Demander à l'agent » propose aussi de **rédiger un document** (demande d'éclaircissements, courrier d'accompagnement, trame de mémoire technique ; réponse aux candidats côté acheteur) et, côté soumissionnaire, une **aide au go / no-go**. Le brouillon s'affiche dans un éditeur : corrige-le, puis « Enregistrer le document » ; il rejoint la liste « Documents rédigés », où il reste modifiable et se télécharge en Word (sans les citations [n], les « [à compléter : …] » surlignés). La grille go / no-go montre chaque critère avec l'exigence citée et son appréciation, et l'avis de l'agent ; c'est toi qui cliques « Go » ou « No-go ». Renseigne d'abord **Mon entreprise** (barre latérale) : nom, signataire, chiffre d'affaires, références… L'agent ne sait de ton entreprise que ce qui y est écrit.
 
-Sur téléphone, les projets s'ouvrent avec le bouton ☰, et les options de question avec ⚙. Pour essayer depuis un téléphone sur le même Wi-Fi : `python -m plico serve --host 0.0.0.0`, puis ouvre `http://<adresse-IP-du-PC>:8000`. Il n'y a pas encore de comptes : n'utilise cette option que sur un réseau de confiance.
+Sur téléphone, les projets s'ouvrent avec le bouton ☰, et les options de question avec ⚙. Pour essayer depuis un téléphone sur le même Wi-Fi : `python -m plico serve --host 0.0.0.0`, puis ouvre `http://<adresse-IP-du-PC>:8000`. Le serveur de développement n'a pas de HTTPS : n'utilise cette option que sur un réseau de confiance.
 
 ### Ligne de commande
 
@@ -245,9 +245,9 @@ La proposition est enregistrée dès que l'agent la fait, puis rattachée à la 
 
 **Go / no-go** : chaque critère cite l'exigence du dossier (vérifiée dans la source) ; l'appréciation compare au profil « Mon entreprise » et, faute d'information, reste « à vérifier » avec la question à se poser. La recommandation de l'agent est un avis : la décision est un clic de l'utilisateur, enregistrée avec sa note et le fait qu'elle suive ou non l'avis. Un no-go passe le projet en « Abandonné ». L'outil n'est proposé qu'aux projets d'un soumissionnaire (et refusé aux autres, même si le modèle l'appelait).
 
-**Mon entreprise** : un seul profil tant qu'il n'y a pas de comptes (étape 5), donné à l'agent dans ses consignes, avec la règle de n'utiliser que ce qui y est écrit.
+**Mon entreprise** : un profil par compte, donné à l'agent dans ses consignes, avec la règle de n'utiliser que ce qui y est écrit.
 
-**Rappels** : pour l'instant, à l'écran : la page d'accueil liste les échéances non faites des 30 prochains jours et celles en retard, la liste des projets montre l'échéance la plus proche et un badge « À valider ». Les rappels par e-mail ou notification demandent un traitement en arrière-plan : ils viendront avec la mise en ligne (étape 5). Les dates sans fuseau sont lues à l'heure du serveur.
+**Rappels** : pour l'instant, à l'écran : la page d'accueil liste les échéances non faites des 30 prochains jours et celles en retard, la liste des projets montre l'échéance la plus proche et un badge « À valider ». Le worker envoie aussi un récapitulatif quotidien par e-mail (voir « Production : choix techniques »). Les dates sans fuseau sont lues à l'heure du serveur (variable `TZ`).
 
 ## Comptes et confidentialité
 
@@ -284,7 +284,54 @@ Plico est prévu pour plusieurs entreprises à la fois : chaque projet appartien
 - **Limites** : les compteurs par adresse IP sont en mémoire, propres à un processus serveur (suffisant avec un seul serveur ; au-delà, à mettre en base ou dans Redis).
 - **Fournisseur d'IA** : les documents sont envoyés au fournisseur configuré. L'offre gratuite de Gemini autorise Google à utiliser ces contenus pour améliorer ses produits : pour des dossiers de clients, utiliser une offre payante (quel que soit le fournisseur).
 
-## Mise en production
+## Mise en ligne sur Railway
+
+Railway construit l'image Docker depuis le dépôt GitHub et la redéploie à chaque push sur `main`. Deux différences avec un serveur à soi, d'où deux services extérieurs :
+
+- un disque Railway (volume) ne s'attache qu'à un seul service, et l'application et le worker lisent les mêmes fichiers : les fichiers vont donc dans **Cloudflare R2** (stockage objet compatible S3) ;
+- Railway bloque le SMTP sortant sur ses offres Free, Trial et Hobby : les e-mails partent par l'**API HTTPS de Brevo**.
+
+| Service Railway | Configuration | Rôle |
+| --- | --- | --- |
+| `app` | `railway/app.json` | Application web ; applique les migrations au démarrage ; contrôle de santé `/healthz` |
+| `worker` | `railway/worker.json` | Import et OCR, fiches, veille, alertes, rappels par e-mail |
+| `backup` | `railway/backup.json` | Chaque nuit à 2 h (UTC) : `pg_dump` de la base dans R2, gardé 14 jours, puis s'arrête |
+| Base | modèle « pgvector » de Railway | PostgreSQL avec pgvector, joint par le réseau privé |
+
+Caddy n'est pas utilisé : Railway fournit le HTTPS et le nom de domaine.
+
+**1. Cloudflare R2.** Créer deux buckets **privés** (aucun accès public : Plico sert lui-même les fichiers, après avoir vérifié le compte) : `plico` pour les fichiers, `plico-sauvegardes` pour les sauvegardes. Pour des dossiers de clients, choisir la juridiction ou la localisation Europe. Créer un jeton d'API R2 « Lecture et écriture d'objets » limité à ces deux buckets, et noter l'identifiant de clé, le secret et l'adresse `https://<id-du-compte>.r2.cloudflarestorage.com`.
+
+**2. Brevo.** Créer un compte, authentifier le domaine d'envoi (enregistrements SPF, DKIM et DMARC dans le DNS, sinon les e-mails finissent en indésirables), puis créer une clé d'API.
+
+**3. Railway.** Nouveau projet ; ajouter la base avec le modèle « pgvector » ; ajouter trois services depuis le dépôt GitHub, et pour chacun, dans *Settings*, régler *Config file path* : `railway/app.json`, `railway/worker.json`, `railway/backup.json`. Choisir une région en Europe. Dans *Networking* du service `app` : générer un domaine `*.up.railway.app` ou ajouter le sien (enregistrement CNAME).
+
+**4. Variables**, communes aux trois services (*Shared Variables*) :
+
+| Variable | Valeur |
+| --- | --- |
+| `DATABASE_URL` | Référence à la base, par exemple `${{pgvector.DATABASE_URL}}` (nom du service de la base) |
+| `PLICO_SECURE_COOKIES` | `1` |
+| `PLICO_PUBLIC_URL` | L'adresse du site, `https://…` |
+| `PLICO_SECRET_KEY` | Générée avec `python -m plico secret-key` |
+| `TZ` | Le fuseau des heures de rappel et de veille, par exemple `Africa/Ouagadougou` (sinon UTC) |
+| `LLM_*`, `EMBEDDING_*`, clés d'IA | Comme en local, avec une **offre payante** |
+| `PLICO_STORAGE` | `s3` |
+| `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Ceux de R2 (étape 1) |
+| `S3_BACKUP_BUCKET` | `plico-sauvegardes` |
+| `BREVO_API_KEY`, `MAIL_FROM` | La clé de Brevo, et l'expéditeur, par exemple `Plico <rappels@ton-domaine.com>` |
+| `PLICO_ALERT_ADDRESS`, `IMAP_*` | Facultatif : boîte des alertes e-mail des portails (le port IMAP 993 n'est pas bloqué) |
+
+**5. Premier administrateur et vérification**, dans le conteneur de l'application (`railway ssh`, service `app`) :
+
+```bash
+python -m plico check-storage           # écrit, relit et efface un fichier d'essai dans les deux buckets ; dit par où partent les e-mails
+python -m plico create-admin ton@email
+```
+
+**Restaurer une sauvegarde** : télécharger le fichier `db/plico-db-AAAA-MM-JJ_HHMM.dump` depuis R2, puis, depuis un poste qui a le client PostgreSQL 18 : `pg_restore --clean --if-exists --no-owner -d "<DATABASE_PUBLIC_URL de la base>" plico-db-AAAA-MM-JJ_HHMM.dump`. Les fichiers, eux, sont déjà dans R2.
+
+## Mise en production sur un serveur (Docker Compose)
 
 Sur un serveur Linux avec Docker (Hetzner, OVH, Scaleway…), et un nom de domaine qui pointe vers lui :
 
@@ -295,7 +342,7 @@ cp .env.example .env
 #   - clés d'IA : offre payante (l'offre gratuite de Gemini peut utiliser les documents envoyés) ;
 #   - POSTGRES_PASSWORD (long, aléatoire), PLICO_DOMAIN, PLICO_PUBLIC_URL ;
 #   - PLICO_SECRET_KEY : docker compose -f docker-compose.prod.yml run --rm app python -m plico secret-key ;
-#   - SMTP_* pour les rappels par e-mail.
+#   - SMTP_* (ou BREVO_API_KEY et MAIL_FROM) pour les e-mails.
 docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml exec app python -m plico create-admin ton@email
 ```
@@ -362,9 +409,12 @@ Ne sont **pas** collectés directement : le portail marocain des marchés public
 ## Production : choix techniques
 
 - **File de tâches dans PostgreSQL** (`plico/jobs.py`) : la requête web vérifie ce qui se voit vite (PDF vide, abîmé ou protégé, taille, quota) puis met la tâche en file et répond `202` ; la page suit `/api/jobs/{id}`. Le worker prend les tâches avec `FOR UPDATE SKIP LOCKED` : plusieurs workers ne prennent jamais la même. Une tâche « en cours » depuis plus de 30 minutes (worker arrêté net) est reprise ; une panne passagère du fournisseur est réessayée une minute plus tard (3 essais au plus) ; une erreur définitive échoue aussitôt, avec le message que verrait l'utilisateur. Pas de Redis ni d'autre service : PostgreSQL suffit à cette échelle.
-- **Rappels** (`plico/reminders.py`) : chaque jour après `PLICO_REMINDER_HOUR`, un e-mail par compte qui a des échéances en retard ou dans les 3 jours (désactivable dans « Mon compte »). La table `reminder_log` garantit un seul envoi par jour, même après un redémarrage. SMTP avec STARTTLS.
+- **Rappels** (`plico/reminders.py`) : chaque jour après `PLICO_REMINDER_HOUR`, un e-mail par compte qui a des échéances en retard ou dans les 3 jours (désactivable dans « Mon compte »). La table `reminder_log` garantit un seul envoi par jour, même après un redémarrage. SMTP avec STARTTLS, ou API de Brevo.
 - **Clé d'IA personnelle** (`plico/keys.py`) : vérifiée par un petit appel, puis chiffrée (Fernet) avec `PLICO_SECRET_KEY`, qui n'est que dans la configuration : une copie de la base seule ne livre aucune clé, et elle n'est jamais renvoyée au navigateur (4 derniers caractères seulement). Elle ne sert qu'à la génération ; la recherche garde le modèle de Plico, car tout l'index doit venir d'un seul modèle. Fournisseurs à adresse connue seulement : une adresse libre permettrait d'amener le serveur à appeler n'importe quelle machine, y compris de son réseau interne. Avec sa clé, pas de quota de requêtes à l'IA ; une clé refusée donne un message qui parle de *sa* clé.
-- **Image Docker** : Python 3.13, Tesseract français, utilisateur sans droits d'administrateur, contrôle de santé (`/healthz`). Rien de secret dans l'image (`.dockerignore`) : la configuration arrive par `.env`.
+- **Image Docker** : Python 3.13, Tesseract français, client PostgreSQL 18 (sauvegardes), fuseaux horaires, utilisateur sans droits d'administrateur, contrôle de santé (`/healthz`), port lu dans `PORT`. Rien de secret dans l'image (`.dockerignore`) : la configuration arrive par `.env` ou par les variables de Railway.
+- **Stockage des fichiers** (`plico/storage.py`) : le code ne manipule que des clés (`12/rc.pdf`, `_entreprises/3/<aléatoire>.pdf`) ; `PLICO_STORAGE` choisit où elles vivent : un dossier (`data/pdfs`) ou un bucket compatible S3 (Cloudflare R2, avec boto3). Les clés reprennent la disposition du disque : un dossier local se recopie tel quel dans un bucket. Une clé qui sortirait du stockage (`..`, chemin absolu) est refusée. La lecture et l'OCR d'un PDF se font sur une copie locale temporaire, effacée ensuite. Un PDF envoyé attend sous `<projet>/.incoming/` : le worker, qui peut tourner sur une autre machine, l'y retrouve. Les fichiers sont servis par Plico (après vérification du compte), transmis par blocs depuis R2 : le bucket reste privé. Une panne du stockage donne « réessaie dans quelques minutes », et la tâche du worker est relancée.
+- **E-mails** (`plico/mail.py`) : API de Brevo si `BREVO_API_KEY` est défini, sinon SMTP, sinon le journal. Un échec, quelle qu'en soit la cause, est une `OSError` : le rappel ou l'e-mail de veille est retenté au passage suivant.
+- **Sauvegarde** (`plico/backup.py`, `python -m plico backup`) : `pg_dump` au format *custom*, rangé sous `db/` dans le bucket des sauvegardes (ou `backups/` en local), les plus anciennes que `BACKUP_KEEP_DAYS` supprimées. Sur Railway, un service planifié la lance chaque nuit.
 - **En-têtes de sécurité** sur chaque réponse : `Content-Security-Policy` (scripts du site seulement, pas d'affichage dans un cadre), `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` ; HSTS ajouté par Caddy.
 
 ## Choix techniques

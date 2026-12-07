@@ -16,7 +16,6 @@ import hmac
 import logging
 import re
 import secrets
-import shutil
 import threading
 import time
 from datetime import datetime, timedelta
@@ -379,7 +378,7 @@ def reset_email(link: str) -> tuple[str, str]:
         "reste valable.", "", "— Plico"]))
 
 
-def delete_account(connection: psycopg.Connection, user_id: int, password: str, pdf_dir: Path) -> int:
+def delete_account(connection: psycopg.Connection, user_id: int, password: str, storage) -> int:
     """Supprime le compte et TOUT ce qui lui appartient : projets, documents, fichiers, conversations…"""
     stored = connection.execute("SELECT password_hash FROM users WHERE id = %s", (user_id,)).fetchone()
     if stored is None or not check_password(password, stored[0]):
@@ -388,8 +387,8 @@ def delete_account(connection: psycopg.Connection, user_id: int, password: str, 
     connection.execute("DELETE FROM users WHERE id = %s", (user_id,))  # le reste suit (ON DELETE CASCADE)
     connection.commit()
     for project_id in project_ids:  # les PDF, hors de la base
-        shutil.rmtree(pdf_dir / str(project_id), ignore_errors=True)
-    shutil.rmtree(pdf_dir / "_entreprises" / str(user_id), ignore_errors=True)  # « Mes pièces »
+        storage.delete_prefix(str(project_id))
+    storage.delete_prefix(f"_entreprises/{user_id}")  # « Mes pièces »
     return len(project_ids)
 
 
@@ -520,7 +519,7 @@ def set_disabled(connection: psycopg.Connection, user_id: int, disabled: bool, a
 
 # --- Export des données d'un compte (droit d'accès et de portabilité) -----------------------------
 
-def export_account(connection: psycopg.Connection, user_id: int, pdf_dir: Path) -> bytes:
+def export_account(connection: psycopg.Connection, user_id: int, storage) -> bytes:
     """Tout ce que Plico garde d'un compte, en ZIP : données en JSON, et les fichiers déposés."""
     import io
     import json
@@ -560,13 +559,14 @@ def export_account(connection: psycopg.Connection, user_id: int, pdf_dir: Path) 
         archive.writestr("LISEZMOI.txt", "Export de vos données Plico : donnees.json (tout ce que Plico garde de votre "
                          "compte), puis les fichiers que vous avez déposés.\n")
         archive.writestr("donnees.json", json.dumps(data, ensure_ascii=False, indent=2, default=str))
-        for project_id in ids:
-            folder = pdf_dir / str(project_id)
-            for path in folder.glob("*.pdf") if folder.is_dir() else []:
-                archive.write(path, f"projets/{project_id}/{path.name}")
-        pieces = pdf_dir / "_entreprises" / str(user_id)
+        for project_id in ids:  # les PDF du projet (pas les envois en attente ni les pièces jointes)
+            for key in storage.list(str(project_id)):
+                name = key.split("/", 1)[1]
+                if "/" not in name and name.lower().endswith(".pdf"):
+                    archive.writestr(f"projets/{project_id}/{name}", storage.read(key))
         for document in data["mes_pieces"]:
             stored = rows("SELECT stored_name FROM company_documents WHERE id = %s", document["id"])[0]["stored_name"]
-            if (pieces / stored).is_file():
-                archive.write(pieces / stored, f"mes_pieces/{document['id']}-{Path(document['filename']).name}")
+            key = f"_entreprises/{user_id}/{stored}"
+            if storage.exists(key):
+                archive.writestr(f"mes_pieces/{document['id']}-{Path(document['filename']).name}", storage.read(key))
     return buffer.getvalue()

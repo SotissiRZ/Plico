@@ -1,6 +1,6 @@
 """Rappels d'échéances par e-mail : un récapitulatif par compte et par jour, envoyé par le worker.
 
-Sans serveur d'e-mails configuré (SMTP_HOST vide, en développement), le message est écrit dans
+Sans service d'e-mails configuré (ni BREVO_API_KEY ni SMTP_HOST, en développement), le message est écrit dans
 le journal au lieu d'être envoyé : on peut tout tester sans compte chez un fournisseur d'e-mails.
 """
 import logging

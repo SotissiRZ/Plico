@@ -17,13 +17,12 @@ Comment :
 """
 import json
 import logging
-import shutil
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from datetime import datetime
-from pathlib import Path
+from pathlib import PurePosixPath
 
 import psycopg
 from psycopg.rows import dict_row
@@ -35,6 +34,7 @@ from plico.config import Settings
 from plico.errors import AppError, ServiceUnavailable, explain
 from plico.fiche import LABELS, build_fiche
 from plico.ingest import ingest_pdf
+from plico.storage import Storage
 
 log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
@@ -113,9 +113,9 @@ def _fail(connection: psycopg.Connection, job: dict, message: str, retry: bool) 
 class Worker:
     """Exécute les tâches. `embedder` et `generators` sont injectables (tests)."""
 
-    def __init__(self, settings: Settings, pdf_dir: Path, embedder_factory: Callable, generators,
+    def __init__(self, settings: Settings, storage: Storage, embedder_factory: Callable, generators,
                  fetcher_factory: Callable = veille.Fetcher, sources_factory: Callable = veille.default_sources):
-        self.settings, self.pdf_dir = settings, pdf_dir
+        self.settings, self.storage = settings, storage
         self.embedder_factory = embedder_factory  # fonction -> embedder de Plico
         self.generators = generators  # keys.GeneratorResolver
         self.fetcher_factory, self.sources_factory = fetcher_factory, sources_factory
@@ -126,14 +126,14 @@ class Worker:
 
     def _import(self, connection, job: dict) -> dict:
         """PDF déposé par l'utilisateur : lecture, OCR, index ; puis rangé dans le projet."""
-        staged = self.pdf_dir / job["payload"]["staged"]
-        if not staged.is_file():
+        staged = job["payload"]["staged"]
+        if not self.storage.exists(staged):
             raise AppError("Le fichier envoyé n'est plus disponible : renvoie-le.", 410)
-        result = ingest_pdf(connection, staged, self.embedder_factory(), job["project_id"])
-        target = self.pdf_dir / str(job["project_id"]) / staged.name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(staged, target)
-        shutil.rmtree(staged.parent, ignore_errors=True)
+        with self.storage.local_file(staged) as path:  # lecture et OCR sur un fichier local
+            result = ingest_pdf(connection, path, self.embedder_factory(), job["project_id"])
+        name = PurePosixPath(staged).name
+        self.storage.move(staged, f"{job['project_id']}/{name}")
+        self.storage.delete_prefix(str(PurePosixPath(staged).parent))
         accounts.record_usage(connection, job["user_id"], "pages", result["pages"])
         return result
 
@@ -176,9 +176,9 @@ class Worker:
         if notice is None:
             raise AppError("Cet avis n'est plus disponible.", 410)
         filename, content = veille.notice_document(self.fetcher_factory(), notice)
-        staged, relative = stage_upload(self.pdf_dir, job["project_id"], filename)
-        staged.write_bytes(content)
-        return self._import(connection, {**job, "payload": {"staged": relative, "filename": filename}})
+        staged = stage_key(job["project_id"], filename)
+        self.storage.write(staged, content)
+        return self._import(connection, {**job, "payload": {"staged": staged, "filename": filename}})
 
     def _bid_match(self, connection, job: dict) -> dict:
         """Dossier de réponse : le modèle suggère quelle pièce fournit chaque exigence."""
@@ -242,7 +242,7 @@ class Worker:
                 log.warning("Tâche %s (%s) : %s", job["id"], job["kind"], known)
                 _fail(connection, job, str(known), retry=isinstance(known, ServiceUnavailable))
             if job["kind"] == "import" and not isinstance(known, ServiceUnavailable) and "staged" in job["payload"]:
-                shutil.rmtree((self.pdf_dir / job["payload"]["staged"]).parent, ignore_errors=True)
+                self.storage.delete_prefix(str(PurePosixPath(job["payload"]["staged"]).parent))
             return
         _finish(connection, job["id"], result)
 
@@ -298,8 +298,9 @@ class Worker:
                 stop.wait(10)
 
 
-def stage_upload(pdf_dir: Path, project_id: int, filename: str) -> tuple[Path, str]:
-    """Emplacement d'attente d'un PDF envoyé : un dossier unique, pour garder le nom du fichier."""
-    folder = pdf_dir / str(project_id) / ".incoming" / uuid.uuid4().hex
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder / filename, (folder / filename).relative_to(pdf_dir).as_posix()
+def stage_key(project_id: int, filename: str) -> str:
+    """Emplacement d'attente d'un PDF envoyé : un dossier unique, pour garder le nom du fichier.
+
+    Il est dans le stockage commun (disque ou R2) : le worker, qui peut tourner sur une autre
+    machine que l'application, y retrouve le fichier."""
+    return f"{project_id}/.incoming/{uuid.uuid4().hex}/{filename}"

@@ -31,17 +31,21 @@ def _ocr_page(page: pymupdf.Page) -> str:
     return pytesseract.image_to_string(image, lang=OCR_LANG)
 
 
-def _open(path: Path) -> pymupdf.Document:
-    if not path.is_file():
-        raise InvalidDocument(f"Fichier introuvable : {path.name}")
-    if path.stat().st_size == 0:
-        raise InvalidDocument("Le fichier est vide (0 octet) : retélécharge-le.")
-    try:
+def _open(source: Path | bytes) -> pymupdf.Document:
+    """Un PDF, depuis un fichier ou depuis son contenu (fichier envoyé, pas encore rangé)."""
+    name = source.name if isinstance(source, Path) else "fichier envoyé"
+    if isinstance(source, Path):
+        if not source.is_file():
+            raise InvalidDocument(f"Fichier introuvable : {source.name}")
         # Ouvert depuis la mémoire : sous Windows, un échec d'ouverture laissait le fichier
         # verrouillé, ce qui empêchait ensuite de le supprimer.
-        document = pymupdf.open(stream=path.read_bytes(), filetype="pdf")
+        source = source.read_bytes()
+    if not source:
+        raise InvalidDocument("Le fichier est vide (0 octet) : retélécharge-le.")
+    try:
+        document = pymupdf.open(stream=source, filetype="pdf")
     except (pymupdf.FileDataError, RuntimeError) as error:
-        log.info("PDF illisible %s : %s", path.name, error)
+        log.info("PDF illisible %s : %s", name, error)
         raise InvalidDocument(
             "Ce fichier n'est pas un PDF valide ou il est endommagé."
         ) from error
@@ -54,10 +58,10 @@ def _open(path: Path) -> pymupdf.Document:
     return document
 
 
-def page_count(path: str | Path) -> int:
+def page_count(source: str | Path | bytes) -> int:
     """Nombre de pages, en vérifiant que le PDF s'ouvre (vide, abîmé, protégé : erreur claire).
     Rapide : sert à refuser un mauvais fichier tout de suite, avant de le mettre en file."""
-    with _open(Path(path)) as document:
+    with _open(source if isinstance(source, bytes) else Path(source)) as document:
         return document.page_count
 
 

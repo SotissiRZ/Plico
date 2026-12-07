@@ -2,7 +2,8 @@
 import json
 import re
 import logging
-import shutil
+import mimetypes
+import urllib.parse
 import uuid
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -31,6 +32,7 @@ from plico.keys import ALLOWED_PROVIDERS, GeneratorResolver, clear_key, key_info
 from plico.mail import send_mail
 from plico.pdf import page_count
 from plico.retrieve import hybrid_search
+from plico.storage import LocalStorage, Storage, make_storage
 from plico.providers import make_embedder, make_generator
 from plico.providers.base import ProviderError
 
@@ -243,13 +245,19 @@ def create_app(
     generator: Generator | None = None,
     pdf_dir: Path = DEFAULT_PDF_DIR,
     inline_jobs: bool = False,
+    storage: Storage | None = None,
 ) -> FastAPI:
     """Les paramètres permettent aux tests d'injecter de faux modèles et une autre base.
 
+    pdf_dir : dossier des fichiers quand le stockage est local (PLICO_STORAGE=local, par défaut).
     inline_jobs : les tâches (import, fiche) sont exécutées dans la requête elle-même, au lieu
     d'attendre un worker (tests ; la réponse a la même forme)."""
     settings = settings or load_settings()
-    pdf_dir.mkdir(parents=True, exist_ok=True)
+    if storage is None:
+        try:
+            storage = make_storage(settings, pdf_dir)
+        except ValueError as error:  # configuration incomplète : refus de démarrer, message clair
+            raise AppError(str(error)) from error
     app = FastAPI(title="Plico")
     models: dict[str, object] = {"embedder": embedder, "generator": generator}
 
@@ -277,7 +285,7 @@ def create_app(
 
     # Le modèle d'un compte : sa clé personnelle s'il en a une, sinon celui de Plico.
     generators = GeneratorResolver(settings, get_generator)
-    worker = jobs.Worker(settings, pdf_dir, get_embedder, generators)
+    worker = jobs.Worker(settings, storage, get_embedder, generators)
     app.state.worker = worker  # pour « plico serve », qui le fait tourner dans un fil à part
 
     def checked_embedder(connection=Depends(db), embedder=Depends(get_embedder)) -> Embedder:
@@ -336,11 +344,31 @@ def create_app(
                             samesite="lax", secure=settings.secure_cookies, path="/")
         return response
 
-    def pdf_path(document: dict) -> Path:
+    def pdf_key(document: dict) -> str:
         """Fichiers rangés par projet ; les PDF d'avant les projets sont restés à la racine."""
-        path = pdf_dir / str(document["project_id"]) / document["filename"]
-        legacy = pdf_dir / document["filename"]
-        return path if path.is_file() or not legacy.is_file() else legacy
+        key = f"{document['project_id']}/{document['filename']}"
+        legacy = document["filename"]
+        return key if storage.exists(key) or not storage.exists(legacy) else legacy
+
+    def file_response(key: str, missing: str, filename: str | None = None, media_type: str | None = None,
+                      inline: bool = False) -> Response:
+        """Un fichier du stockage : depuis le disque, ou transmis par blocs depuis R2 (jamais tout en mémoire)."""
+        disposition = "inline" if inline else "attachment"
+        if isinstance(storage, LocalStorage):
+            path = storage.path(key)
+            if not path.is_file():
+                raise HTTPException(404, missing)
+            return FileResponse(path, media_type=media_type, filename=filename, content_disposition_type=disposition)
+        size = storage.size(key)
+        if size is None:
+            raise HTTPException(404, missing)
+        headers = {"Content-Length": str(size)}
+        if filename:
+            quoted = urllib.parse.quote(filename)
+            headers["Content-Disposition"] = (f"{disposition}; filename*=utf-8''{quoted}" if quoted != filename
+                                              else f'{disposition}; filename="{filename}"')
+        media_type = media_type or mimetypes.guess_type(filename or key)[0] or "application/octet-stream"
+        return StreamingResponse(storage.iter_bytes(key), media_type=media_type, headers=headers)
 
     def queue(connection, user: dict, project_id: int | None, kind: str, payload: dict) -> dict:
         """Met une tâche en file ; la page suit /api/jobs/{id}."""
@@ -548,7 +576,7 @@ def create_app(
 
     @app.delete("/api/me")
     def delete_me(body: AccountDelete, request: Request, user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
-        deleted = accounts.delete_account(connection, user["id"], body.password, pdf_dir)
+        deleted = accounts.delete_account(connection, user["id"], body.password, storage)
         accounts.audit(connection, "compte_supprime", None, detail=f"compte n°{user['id']}", ip=client_ip(request))
         response = JSONResponse({"deleted": True, "projects": deleted})
         response.delete_cookie(SESSION_COOKIE, path="/")
@@ -575,7 +603,7 @@ def create_app(
     @app.get("/api/me/export")
     def export_me(request: Request, user=Depends(current_user), connection=Depends(db)) -> Response:
         """Toutes les données du compte, en ZIP (droit d'accès et de portabilité)."""
-        content = accounts.export_account(connection, user["id"], pdf_dir)
+        content = accounts.export_account(connection, user["id"], storage)
         accounts.audit(connection, "export_donnees", user["id"], ip=client_ip(request))
         return Response(content, media_type="application/zip",
                         headers={"Content-Disposition": 'attachment; filename="mes-donnees-plico.zip"'})
@@ -664,9 +692,9 @@ def create_app(
     @app.delete("/api/projects/{project_id}")
     def remove_project(project=Depends(project_or_404), connection=Depends(db)) -> dict:
         for document in store.list_documents(connection, project["id"]):
-            pdf_path({**document, "project_id": project["id"]}).unlink(missing_ok=True)
+            storage.delete(pdf_key({**document, "project_id": project["id"]}))
         store.delete_project(connection, project["id"])
-        shutil.rmtree(pdf_dir / str(project["id"]), ignore_errors=True)
+        storage.delete_prefix(str(project["id"]))
         return {"deleted": project["id"]}
 
     # --- Documents ---------------------------------------------------------------
@@ -683,41 +711,35 @@ def create_app(
         embedder=Depends(get_embedder),
         user=Depends(current_user),
     ) -> dict:
-        filename = Path(file.filename or "").name  # retire tout chemin envoyé par le navigateur
+        filename = Path(file.filename or "").name.replace("\\", "_")  # retire tout chemin envoyé par le navigateur
         if not filename.lower().endswith(".pdf"):
             raise HTTPException(400, "Seuls les fichiers PDF sont acceptés")
         # Le fichier attend dans un dossier à part : un PDF illisible ne remplace pas un PDF
         # existant. Ce qui se voit vite (vide, abîmé, protégé, trop gros, quota) est refusé tout de
         # suite ; la lecture, l'OCR et l'index se font ensuite dans le worker.
-        staged, relative = jobs.stage_upload(pdf_dir, project["id"], filename)
-        try:
-            limit = MAX_UPLOAD_MB * 1024 * 1024
-            with staged.open("wb") as out:
-                while block := file.file.read(1024 * 1024):
-                    if out.tell() + len(block) > limit:
-                        raise HTTPException(413, f"Fichier trop volumineux ({MAX_UPLOAD_MB} Mo maximum)")
-                    out.write(block)
-            accounts.check_quota(connection, user, "pages", page_count(staged), limits)
-        except Exception:
-            shutil.rmtree(staged.parent, ignore_errors=True)
-            raise
-        return start(connection, user, project["id"], "import", {"staged": relative, "filename": filename})
+        limit, content = MAX_UPLOAD_MB * 1024 * 1024, bytearray()
+        while block := file.file.read(1024 * 1024):
+            content += block
+            if len(content) > limit:
+                raise HTTPException(413, f"Fichier trop volumineux ({MAX_UPLOAD_MB} Mo maximum)")
+        content = bytes(content)
+        accounts.check_quota(connection, user, "pages", page_count(content), limits)
+        staged = jobs.stage_key(project["id"], filename)
+        storage.write(staged, content)
+        return start(connection, user, project["id"], "import", {"staged": staged, "filename": filename})
 
     @app.delete("/api/documents/{document_id}")
     def remove_document(document_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
         document = owned(store.get_document(connection, document_id), "Document introuvable", connection, user)
+        key = pdf_key(document)
         store.delete_document(connection, document_id)
-        pdf_path(document).unlink(missing_ok=True)
+        storage.delete(key)
         return {"deleted": document_id}
 
     @app.get("/api/documents/{document_id}/file")
-    def pdf_file(document_id: int, connection=Depends(db), user=Depends(current_user)) -> FileResponse:
+    def pdf_file(document_id: int, connection=Depends(db), user=Depends(current_user)) -> Response:
         document = owned(store.get_document(connection, document_id), "Fichier PDF introuvable", connection, user)
-        if not pdf_path(document).is_file():
-            raise HTTPException(404, "Fichier PDF introuvable")
-        return FileResponse(
-            pdf_path(document), media_type="application/pdf", content_disposition_type="inline"
-        )
+        return file_response(pdf_key(document), "Fichier PDF introuvable", media_type="application/pdf", inline=True)
 
     # --- Recherche et questions, toujours dans un projet -------------------------
 
@@ -1031,7 +1053,7 @@ def create_app(
     def add_company_document(file: UploadFile, kind: str = Form(...), label: str = Form(""),
                              issued_on: str = Form(""), expires_on: str = Form(""),
                              user=Depends(current_user), connection=Depends(db)) -> dict:
-        return dossier.add_company_document(connection, pdf_dir, user["id"], kind, label, file.filename or "piece",
+        return dossier.add_company_document(connection, storage, user["id"], kind, label, file.filename or "piece",
                                             file.file, _date(issued_on), _date(expires_on))
 
     @app.patch("/api/company-documents/{document_id}")
@@ -1041,15 +1063,12 @@ def create_app(
 
     @app.delete("/api/company-documents/{document_id}")
     def remove_company_document(document=Depends(company_document_or_404), connection=Depends(db)) -> dict:
-        dossier.delete_company_document(connection, pdf_dir, document)
+        dossier.delete_company_document(connection, storage, document)
         return {"deleted": document["id"]}
 
     @app.get("/api/company-documents/{document_id}/file")
-    def company_document_file(document=Depends(company_document_or_404)) -> FileResponse:
-        path = dossier.company_dir(pdf_dir, document["user_id"]) / document["stored_name"]
-        if not path.is_file():
-            raise HTTPException(404, "Fichier introuvable")
-        return FileResponse(path, filename=document["filename"])
+    def company_document_file(document=Depends(company_document_or_404)) -> Response:
+        return file_response(dossier.company_key(document), "Fichier introuvable", filename=document["filename"])
 
     @app.get("/api/projects/{project_id}/dossier")
     def bid_dossier(project=Depends(project_or_404), connection=Depends(db)) -> dict:
@@ -1080,7 +1099,7 @@ def create_app(
 
     @app.delete("/api/providers/{provider_id}")
     def remove_piece_provider(provider=Depends(provider_or_404), connection=Depends(db)) -> dict:
-        dossier.remove_provider(connection, pdf_dir, provider["project_id"], provider)
+        dossier.remove_provider(connection, storage, provider["project_id"], provider)
         return {"deleted": provider["id"]}
 
     @app.post("/api/providers/{provider_id}/confirm")
@@ -1097,7 +1116,7 @@ def create_app(
 
     @app.post("/api/tasks/{task_id}/attachment", status_code=201)
     def attach_file(file: UploadFile, task=Depends(task_or_404), connection=Depends(db)) -> dict:
-        provider_id = dossier.save_attachment(connection, pdf_dir, task["project_id"], task["id"],
+        provider_id = dossier.save_attachment(connection, storage, task["project_id"], task["id"],
                                               file.filename or "fichier", file.file)
         return dossier.get_provider(connection, provider_id)
 
@@ -1112,7 +1131,7 @@ def create_app(
     @app.get("/api/projects/{project_id}/dossier.zip")
     def dossier_zip(project=Depends(project_or_404), connection=Depends(db)) -> Response:
         """Le dossier à déposer : bordereau, puis les pièces numérotées dans l'ordre de la checklist."""
-        content = dossier.export_zip(connection, project, pdf_dir, pdf_dir)
+        content = dossier.export_zip(connection, project, storage)
         name = re.sub(r"[^A-Za-z0-9]+", "-", project["name"]).strip("-")[:50] or "dossier"
         return Response(content, media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="dossier-{name}.zip"'})

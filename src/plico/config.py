@@ -48,7 +48,18 @@ class Settings:
     max_pages_total: int = 5000
     # Clé de chiffrement des clés d'IA personnelles (python -m plico secret-key). Vide : désactivé.
     secret_key: str = ""
-    # E-mails (rappels d'échéances). Sans SMTP_HOST, ils sont écrits dans le journal du serveur.
+    # Fichiers : « local » (dossier data/pdfs) ou « s3 » (Cloudflare R2 ou tout stockage compatible S3).
+    storage_backend: str = "local"
+    s3_endpoint_url: str = ""
+    s3_bucket: str = ""
+    s3_access_key_id: str = ""
+    s3_secret_access_key: str = ""
+    s3_region: str = "auto"
+    s3_backup_bucket: str = ""  # sauvegardes de la base ; vide : le même bucket, sous _sauvegardes/
+    backup_keep_days: int = 14
+    # E-mails (rappels, mot de passe oublié, veille). Par l'API de Brevo si BREVO_API_KEY est défini,
+    # sinon par SMTP si SMTP_HOST l'est ; sinon ils sont écrits dans le journal du serveur.
+    brevo_api_key: str = ""
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
@@ -85,6 +96,13 @@ def _provider(variable: str) -> str:
     return provider
 
 
+def _storage() -> str:
+    backend = _env("PLICO_STORAGE", default="local").lower()
+    if backend not in ("local", "s3"):
+        raise ValueError(f"PLICO_STORAGE={backend} inconnu. Choix possibles : local, s3")
+    return backend
+
+
 def load_settings() -> Settings:
     load_dotenv()
     llm = _provider("LLM_PROVIDER")
@@ -112,11 +130,20 @@ def load_settings() -> Settings:
         daily_pages=int(_env("PLICO_DAILY_PAGES", default="300")),
         max_pages_total=int(_env("PLICO_MAX_PAGES_TOTAL", default="5000")),
         secret_key=_env("PLICO_SECRET_KEY"),
+        storage_backend=_storage(),
+        s3_endpoint_url=_env("S3_ENDPOINT_URL").rstrip("/"),
+        s3_bucket=_env("S3_BUCKET"),
+        s3_access_key_id=_env("S3_ACCESS_KEY_ID"),
+        s3_secret_access_key=_env("S3_SECRET_ACCESS_KEY"),
+        s3_region=_env("S3_REGION", default="auto"),
+        s3_backup_bucket=_env("S3_BACKUP_BUCKET"),
+        backup_keep_days=int(_env("BACKUP_KEEP_DAYS", default="14")),
+        brevo_api_key=_env("BREVO_API_KEY"),
         smtp_host=_env("SMTP_HOST"),
         smtp_port=int(_env("SMTP_PORT", default="587")),
         smtp_user=_env("SMTP_USER"),
         smtp_password=_env("SMTP_PASSWORD"),
-        smtp_from=_env("SMTP_FROM", default="Plico <plico@localhost>"),
+        smtp_from=_env("MAIL_FROM", "SMTP_FROM", default="Plico <plico@localhost>"),
         public_url=_env("PLICO_PUBLIC_URL", default="http://127.0.0.1:8000").rstrip("/"),
         reminder_hour=int(_env("PLICO_REMINDER_HOUR", default="8")),
         veille_hour=int(_env("PLICO_VEILLE_HOUR", default="6")),

@@ -187,7 +187,7 @@ def test_bid_dossier_with_several_documents_per_piece(tmp_path):
     assert me.delete(f"/api/company-documents/{refs[0]['id']}").status_code == 200
     assert pieces()[t_refs]["status"] == "incomplet"
     folder = tmp_path / "pdfs" / "_entreprises"
-    my_folder = dossier.company_dir(tmp_path / "pdfs", me.get("/api/me").json()["id"])
+    my_folder = tmp_path / "pdfs" / dossier.company_prefix(me.get("/api/me").json()["id"])
     me.request("DELETE", "/api/me", json={"password": PASSWORD})
     assert not my_folder.exists() and len(list(folder.rglob("*.pdf"))) == 1  # seul le fichier de l'autre compte reste
     assert old_ref  # (utilisée plus haut par la suggestion)
