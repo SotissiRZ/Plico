@@ -329,7 +329,7 @@ python -m plico check-storage           # écrit, relit et efface un fichier d'e
 python -m plico create-admin ton@email
 ```
 
-**Restaurer une sauvegarde** : télécharger le fichier `db/plico-db-AAAA-MM-JJ_HHMM.dump` depuis R2, puis, depuis un poste qui a le client PostgreSQL 18 : `pg_restore --clean --if-exists --no-owner -d "<DATABASE_PUBLIC_URL de la base>" plico-db-AAAA-MM-JJ_HHMM.dump`. Les fichiers, eux, sont déjà dans R2.
+**Restaurer une sauvegarde** : télécharger le fichier `db/plico-db-AAAA-MM-JJ_HHMM.dump` depuis R2, puis, depuis un poste qui a le client PostgreSQL 18 : `pg_restore --clean --if-exists --no-owner -d "<DATABASE_PUBLIC_URL de la base>" plico-db-AAAA-MM-JJ_HHMM.dump`. Les fichiers, eux, sont déjà dans R2. Si la base est en PostgreSQL 16 ou 17, `pg_restore` signale une erreur sur `transaction_timeout` (un réglage apparu en version 18) : elle est sans conséquence, tout le reste est restauré.
 
 ## Mise en production sur un serveur (Docker Compose)
 
