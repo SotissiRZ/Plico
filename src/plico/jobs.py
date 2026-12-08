@@ -155,15 +155,19 @@ class Worker:
     def run_veille(self, connection, user_id: int | None = None) -> dict:
         """Collecte (commune), puis tri pour un compte ou pour tous ceux qui ont activé la veille.
 
-        Les bulletins sont lus avec le modèle de Plico ; le tri d'un compte utilise sa clé s'il en a une."""
+        Les bulletins sont lus avec le modèle de Plico ; le tri d'un compte utilise sa clé s'il en a une.
+        Sans aucun compte à servir, rien n'est collecté : pas d'appel au modèle pour personne."""
+        profiles = {uid: actions.get_profile(connection, uid) for uid in ([user_id] if user_id else [
+            row[0] for row in connection.execute("SELECT user_id FROM profiles WHERE watch_enabled ORDER BY user_id")])}
+        profiles = {uid: p for uid, p in profiles.items() if p["watch_enabled"] and veille.watch_text(p).strip()}
+        if not profiles:
+            log.info("Veille : aucun compte ne l'a activée avec un profil rempli, rien à collecter")
+            return {"added": {}, "scored": 0, "mailed": 0}
         added = veille.collect(connection, self.sources_factory(self.generators.platform()),
                                self.fetcher_factory(), self.embedder_factory())
-        users = [user_id] if user_id else [row[0] for row in connection.execute(
-            "SELECT user_id FROM profiles WHERE watch_enabled ORDER BY user_id")]
         scored, mailed = {}, 0
-        for uid in users:
+        for uid, profile in profiles.items():
             generator, _own_key = self.generators.for_user(connection, uid)
-            profile = actions.get_profile(connection, uid)
             scored[uid] = veille.match_user(connection, uid, profile, self.embedder_factory(), generator)
             if user_id is None and profile["watch_email"]:  # e-mail du matin : veille quotidienne seulement
                 email = connection.execute("SELECT email FROM users WHERE id = %s", (uid,)).fetchone()[0]

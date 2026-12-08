@@ -306,6 +306,21 @@ def test_morning_email_sends_each_good_notice_once(tmp_path, monkeypatch):
 
 
 @needs_db
+def test_morning_run_calls_no_model_when_nobody_watches(tmp_path):
+    """Sans compte qui a activé la veille (avec un profil rempli), la collecte n'a pas lieu."""
+    with fresh_db() as connection:
+        user = accounts.create_user(connection, "vide@plico.local", PASSWORD)
+        actions.save_watch(connection, user["id"], True, [], None)  # activée, mais profil vide
+    app, _client = _watch_app(tmp_path, Scorer())
+    worker = app.state.worker
+    worker.sources_factory = lambda generator: pytest.fail("aucune source ne doit être lue")
+    worker.embedder_factory = lambda: pytest.fail("aucun vecteur ne doit être calculé")
+    with connect(os.environ["TEST_DATABASE_URL"]) as connection:
+        assert worker.run_veille(connection) == {"added": {}, "scored": 0, "mailed": 0}
+        assert connection.execute("SELECT count(*) FROM notices").fetchone()[0] == 0
+
+
+@needs_db
 def test_create_project_from_a_notice(tmp_path):
     with fresh_db() as connection:
         for email in ("p@plico.local", "q@plico.local"):

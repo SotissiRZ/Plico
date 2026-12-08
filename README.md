@@ -401,7 +401,7 @@ Vérifié en local : composition complète avec Caddy (domaine `localhost`), HTT
 
 ## Veille des appels d'offres
 
-Dans la barre latérale, « Veille des appels d'offres » : active la veille, choisis tes pays (Maroc et 23 pays ou régions d'Afrique francophone), ajoute des mots-clés si besoin. Le tri se fait sur ta présentation dans « Mon entreprise ». Chaque matin (`PLICO_VEILLE_HOUR`, 6 h par défaut), le worker collecte les nouveaux avis puis les note pour chaque compte ; « Lancer la veille maintenant » le fait tout de suite. En ligne de commande : `python -m plico veille --user ton@email`.
+Dans la barre latérale, « Veille des appels d'offres » : active la veille, choisis tes pays (Maroc et 23 pays ou régions d'Afrique francophone), ajoute des mots-clés si besoin. Le tri se fait sur ta présentation dans « Mon entreprise ». Chaque matin (`PLICO_VEILLE_HOUR`, 6 h par défaut), le worker collecte les nouveaux avis puis les note pour chaque compte ; « Lancer la veille maintenant » le fait tout de suite. Tant qu'aucun compte n'a activé la veille avec un profil rempli, le passage du matin ne collecte rien : aucun appel au modèle ni aux embeddings pour personne. En ligne de commande : `python -m plico veille --user ton@email`.
 
 **E-mail du matin** : après la veille quotidienne, les meilleurs nouveaux avis (note de 50 ou plus, 10 au plus) avec leur note, leur date limite, la raison principale et le premier point bloquant. Un avis n'est envoyé qu'une fois ; pas d'e-mail un matin sans bon avis, ni pour une veille lancée à la main. Désactivable dans les réglages de la veille.
 
