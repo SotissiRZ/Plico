@@ -6,6 +6,8 @@
 - accepter une demande crée un code d'invitation et envoie à la personne un lien d'inscription ;
 - les demandes traitées sont effacées au bout de 90 jours (durée annoncée dans la politique de confidentialité).
 """
+import re
+
 import psycopg
 from psycopg.rows import dict_row
 
@@ -16,6 +18,13 @@ PROFILES = {"entreprise": "Entreprise qui répond aux appels d'offres",
             "acheteur": "Acheteur public ou privé",
             "autre": "Autre (cabinet, consultant…)"}
 STATUSES = {"nouvelle": "À traiter", "invitee": "Invitée", "refusee": "Refusée"}
+_CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]")
+
+
+def _line(value: str) -> str:
+    """Champ d'une ligne (nom, organisation, pays) : sans retour à la ligne ni caractère de contrôle,
+    puisqu'il finit dans l'objet d'un e-mail (un saut de ligne y ajouterait des en-têtes)."""
+    return " ".join(_CONTROL.sub(" ", value).split())
 
 
 def create_request(connection: psycopg.Connection, name: str, email: str, organization: str, profile: str,
@@ -25,15 +34,17 @@ def create_request(connection: psycopg.Connection, name: str, email: str, organi
     if not accounts.EMAIL_RE.match(email) or len(email) > 320:
         raise AppError("Adresse e-mail invalide.", 422)
     if profile not in PROFILES:
-        raise AppError("Choisis ton profil.", 422)
-    if len(name.strip()) < 2:
-        raise AppError("Indique ton nom.", 422)
+        raise AppError("Choisissez votre profil.", 422)
+    name, organization, country = _line(name), _line(organization), _line(country)
+    message = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", message)  # les retours à la ligne restent
+    if len(name) < 2:
+        raise AppError("Indiquez votre nom.", 422)
     with connection.cursor(row_factory=dict_row) as cursor:
         row = cursor.execute(
             "INSERT INTO access_requests (name, email, organization, profile, country, message, ip) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING "
             "RETURNING id, name, email, organization, profile, country, message, created_at",
-            (name.strip(), email, organization.strip() or None, profile, country.strip() or None,
+            (name, email, organization or None, profile, country or None,
              message.strip() or None, ip)).fetchone()
     connection.commit()
     return row

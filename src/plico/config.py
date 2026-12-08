@@ -43,6 +43,9 @@ class Settings:
     # Mise en ligne : cookie de session réservé à HTTPS, et quotas par compte et par jour
     # (les administrateurs n'en ont pas).
     secure_cookies: bool = False
+    # Derrière un proxy HTTPS (serve --proxy) : nombre de proxys de confiance qui ajoutent chacun
+    # l'adresse vue à X-Forwarded-For (1 pour Railway ou Caddy seul).
+    proxy_hops: int = 1
     daily_ai_requests: int = 40
     daily_pages: int = 300
     max_pages_total: int = 5000
@@ -126,6 +129,7 @@ def load_settings() -> Settings:
         embedding_api_key=_env("EMBEDDING_API_KEY", PROVIDERS[embedding][1] or ""),
         embedding_base_url=_env("EMBEDDING_BASE_URL", default=PROVIDERS[embedding][0] or ""),
         secure_cookies=_env("PLICO_SECURE_COOKIES", default="0").lower() in ("1", "true", "oui", "yes"),
+        proxy_hops=int(_env("PLICO_PROXY_HOPS", default="1")),
         daily_ai_requests=int(_env("PLICO_DAILY_AI_REQUESTS", default="40")),
         daily_pages=int(_env("PLICO_DAILY_PAGES", default="300")),
         max_pages_total=int(_env("PLICO_MAX_PAGES_TOTAL", default="5000")),

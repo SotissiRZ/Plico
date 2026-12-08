@@ -1,4 +1,5 @@
 """Site public : page d'accueil pour les visiteurs, demandes d'accès traitées par l'administrateur."""
+import functools
 import os
 
 from test_pipeline import DIM, HashEmbedder, fresh_db, needs_db
@@ -19,7 +20,8 @@ def _app(tmp_path, **overrides):
 
     settings = Settings(os.environ.get("TEST_DATABASE_URL", "postgresql://x/x"), embedding_model="gemini-embedding-001",
                         embedding_dim=DIM, public_url="https://plico.exemple", **overrides)
-    return create_app(settings, HashEmbedder(), None, tmp_path / "pdfs", inline_jobs=True), TestClient
+    # Site en HTTPS : le cookie de session est « Secure », le client de test passe donc en HTTPS lui aussi.
+    return create_app(settings, HashEmbedder(), None, tmp_path / "pdfs", inline_jobs=True),         functools.partial(TestClient, base_url="https://testserver")
 
 
 def _logged_in(app, client_class, email):

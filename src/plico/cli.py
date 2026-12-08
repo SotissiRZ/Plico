@@ -248,7 +248,7 @@ def run() -> None:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
         from plico.web import create_app
 
-        app = create_app()
+        app = create_app(trust_proxy=getattr(args, "proxy", False))
         stop = threading.Event()
         if args.command == "worker":
             try:
@@ -262,8 +262,9 @@ def run() -> None:
             threading.Thread(target=app.state.worker.run_forever, args=(stop,), daemon=True).start()
         print(f"Interface : http://127.0.0.1:{args.port}")
         try:
-            uvicorn.run(app, host=args.host, port=args.port, proxy_headers=args.proxy,
-                        forwarded_allow_ips="*" if args.proxy else None)
+            # Les en-têtes du proxy sont lus par Plico (TrustedProxy), pas par uvicorn : uvicorn
+            # retiendrait l'adresse la plus à gauche de X-Forwarded-For, que le visiteur choisit.
+            uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False)
         finally:
             stop.set()
         return

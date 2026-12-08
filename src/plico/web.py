@@ -31,6 +31,7 @@ from plico.fiche import LABELS
 from plico.keys import ALLOWED_PROVIDERS, GeneratorResolver, clear_key, key_info, save_key
 from plico.mail import send_mail
 from plico.pdf import page_count
+from plico.protect import TrustedProxy
 from plico.retrieve import hybrid_search
 from plico.storage import LocalStorage, Storage, make_storage
 from plico.providers import make_embedder, make_generator
@@ -40,8 +41,10 @@ log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_PDF_DIR = Path("data/pdfs")
 MAX_UPLOAD_MB = 50
+UPLOAD_LIMIT = (MAX_UPLOAD_MB + 5) * 1024 * 1024  # un fichier et l'enveloppe du formulaire
 Role = Literal["soumissionnaire", "acheteur"]
 MarketType = Literal["public", "prive"]
+SMALL_BODY_LIMIT = 2 * 1024 * 1024  # requêtes ordinaires (JSON)
 SESSION_COOKIE = "plico_session"
 
 # Libellés des champs et traduction des erreurs de validation de Pydantic (en anglais).
@@ -258,6 +261,7 @@ def create_app(
     pdf_dir: Path = DEFAULT_PDF_DIR,
     inline_jobs: bool = False,
     storage: Storage | None = None,
+    trust_proxy: bool = False,
 ) -> FastAPI:
     """Les paramètres permettent aux tests d'injecter de faux modèles et une autre base.
 
@@ -271,6 +275,10 @@ def create_app(
         except ValueError as error:  # configuration incomplète : refus de démarrer, message clair
             raise AppError(str(error)) from error
     app = FastAPI(title="Plico")
+    # Taille des requêtes comptée pendant leur lecture (un envoi « par morceaux » n'annonce pas la sienne) :
+    # 2 Mo pour chaque route, sauf l'envoi de fichiers (UPLOAD_LIMIT). Posée sur les routes et non sur
+    # toute l'application, pour que la vérification de Plico (Content-Length, réponse en français) passe d'abord.
+    app.router.max_body_size = SMALL_BODY_LIMIT
     models: dict[str, object] = {"embedder": embedder, "generator": generator}
 
     def db() -> Iterator[psycopg.Connection]:
@@ -316,6 +324,7 @@ def create_app(
     reset_limit = accounts.RateLimiter(10, 3600, "Trop d'essais depuis cette adresse : réessaie dans une heure.")
     request_limit = accounts.RateLimiter(5, 3600, "Trop de demandes depuis cette adresse : réessayez dans une heure.")
     email_enabled = bool(settings.brevo_api_key or settings.smtp_host)
+    https_only = settings.secure_cookies or settings.public_url.startswith("https://")
     global_limit = accounts.RateLimiter(1500, 300, "Trop de requêtes : patiente quelques minutes.")
 
     def client_ip(request: Request) -> str | None:
@@ -355,7 +364,7 @@ def create_app(
         # HttpOnly : illisible par le JavaScript ; SameSite=Lax : non envoyé par les formulaires
         # d'autres sites ; Secure (en ligne) : seulement en HTTPS.
         response.set_cookie(SESSION_COOKIE, token, max_age=accounts.SESSION_DAYS * 86400, httponly=True,
-                            samesite="lax", secure=settings.secure_cookies, path="/")
+                            samesite="lax", secure=https_only, path="/")
         return response
 
     def pdf_key(document: dict) -> str:
@@ -418,7 +427,7 @@ def create_app(
     def http_error(_request: Request, error: StarletteHTTPException) -> JSONResponse:
         # Nos messages sont déjà en français ; ceux du framework (« Not Found »…) sont traduits.
         framework = {"Not Found", "Method Not Allowed", "Unauthorized", "Forbidden", "Bad Request",
-                     "Request Entity Too Large", "Too Many Requests", "Internal Server Error"}
+                     "Request Entity Too Large", "Content Too Large", "Too Many Requests", "Internal Server Error"}
         detail = error.detail if isinstance(error.detail, str) and error.detail and error.detail not in framework \
             else GENERIC_HTTP.get(error.status_code, "Erreur.")
         return JSONResponse({"detail": detail}, error.status_code, headers=getattr(error, "headers", None))
@@ -433,6 +442,9 @@ def create_app(
         return JSONResponse({"detail": _unexpected(error)}, 500)
 
     UPLOAD_PATHS = ("/documents", "/company-documents", "/attachment", "/alerts/file")
+
+    def body_limit(path: str) -> int:
+        return UPLOAD_LIMIT if path.endswith(UPLOAD_PATHS) else SMALL_BODY_LIMIT
     UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
     @app.middleware("http")
@@ -448,8 +460,7 @@ def create_app(
                     origin and origin.split("://", 1)[-1] != host):
                 return JSONResponse({"detail": "Requête refusée : elle ne vient pas de Plico."}, 403)
         size = request.headers.get("content-length")
-        limit = (MAX_UPLOAD_MB + 5) * 1024 * 1024 if request.url.path.endswith(UPLOAD_PATHS) else 2 * 1024 * 1024
-        if size and size.isdigit() and int(size) > limit:
+        if size and size.isdigit() and int(size) > body_limit(request.url.path):  # refus immédiat ; sinon compté (BodySizeLimit)
             return JSONResponse({"detail": "Requête trop volumineuse."}, 413)
         if request.url.path.startswith("/api/"):
             try:
@@ -470,9 +481,14 @@ def create_app(
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "same-origin")
+        if https_only or request.url.scheme == "https":  # le navigateur n'utilisera plus que HTTPS
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        # Scripts : uniquement les fichiers du site (/assets/*.js), jamais de script écrit dans la page.
+        # Un texte piégé (PDF, avis, e-mail, réponse de l'IA) qui passerait l'échappement ne
+        # pourrait donc toujours pas s'exécuter.
         response.headers.setdefault(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         return response
 
@@ -506,14 +522,16 @@ def create_app(
     def application() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
-    ASSETS = {"logo.svg": "image/svg+xml", "favicon.svg": "image/svg+xml"}
+    ASSETS = {"logo.svg": "image/svg+xml", "favicon.svg": "image/svg+xml",
+              "app.js": "text/javascript; charset=utf-8", "landing.js": "text/javascript; charset=utf-8"}
 
     @app.get("/assets/{name}", include_in_schema=False)
     def asset(name: str) -> FileResponse:
         if name not in ASSETS:
             raise HTTPException(404, "Introuvable")
-        return FileResponse(STATIC_DIR / name, media_type=ASSETS[name],
-                            headers={"Cache-Control": "public, max-age=86400"})
+        # Scripts : revalidés à chaque visite, pour qu'une mise à jour du site prenne effet tout de suite.
+        cache = "no-cache" if name.endswith(".js") else "public, max-age=86400"
+        return FileResponse(STATIC_DIR / name, media_type=ASSETS[name], headers={"Cache-Control": cache})
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon() -> FileResponse:
@@ -793,7 +811,7 @@ def create_app(
     def documents(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
         return store.list_documents(connection, project["id"])
 
-    @app.post("/api/projects/{project_id}/documents")
+    @app.post("/api/projects/{project_id}/documents", max_body_size=UPLOAD_LIMIT)
     def upload(
         file: UploadFile,
         project=Depends(project_or_404),
@@ -1049,7 +1067,7 @@ def create_app(
         """Alerte collée depuis sa messagerie : avis extraits (privés), puis triés pour ce compte."""
         return _alert_job(connection, user, {"text": body.text})
 
-    @app.post("/api/veille/alerts/file")
+    @app.post("/api/veille/alerts/file", max_body_size=UPLOAD_LIMIT)
     def upload_alert(file: UploadFile, user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
         """Fichier .eml (« Enregistrer le message » dans la messagerie)."""
         raw = file.file.read(alerts.MAX_EMAIL_BYTES + 1)
@@ -1139,7 +1157,7 @@ def create_app(
     def company_documents(user=Depends(current_user), connection=Depends(db)) -> dict:
         return {"documents": dossier.list_company_documents(connection, user["id"]), "kinds": dossier.DOCUMENT_KINDS}
 
-    @app.post("/api/company-documents", status_code=201)
+    @app.post("/api/company-documents", status_code=201, max_body_size=UPLOAD_LIMIT)
     def add_company_document(file: UploadFile, kind: str = Form(...), label: str = Form(""),
                              issued_on: str = Form(""), expires_on: str = Form(""),
                              user=Depends(current_user), connection=Depends(db)) -> dict:
@@ -1204,7 +1222,7 @@ def create_app(
         dossier.set_required(connection, task["id"], body.required_count, body.validity_months)
         return actions.get_task(connection, task["id"])
 
-    @app.post("/api/tasks/{task_id}/attachment", status_code=201)
+    @app.post("/api/tasks/{task_id}/attachment", status_code=201, max_body_size=UPLOAD_LIMIT)
     def attach_file(file: UploadFile, task=Depends(task_or_404), connection=Depends(db)) -> dict:
         provider_id = dossier.save_attachment(connection, storage, task["project_id"], task["id"],
                                               file.filename or "fichier", file.file)
@@ -1278,4 +1296,8 @@ def create_app(
         store.delete_conversation(connection, conversation_id)
         return {"deleted": conversation_id}
 
+    # Ajouté en dernier, donc exécuté en premier : l'adresse du visiteur est fixée avant tout le
+    # reste (limites par IP, journal de sécurité).
+    if trust_proxy:
+        app.add_middleware(TrustedProxy, hops=settings.proxy_hops)
     return app

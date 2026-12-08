@@ -10,7 +10,7 @@
 - **Prêt pour la production** : traitements longs (import, OCR, fiche) en arrière-plan par un worker, rappels d'échéances par e-mail, clé d'IA personnelle chiffrée (sans quota), image Docker, HTTPS automatique (Caddy ou Railway), fichiers sur le disque ou dans un stockage objet (Cloudflare R2), e-mails par SMTP ou par l'API de Brevo, sauvegardes quotidiennes
 - **Comptes** : inscription sur invitation (bêta fermée) avec acceptation des conditions, connexion par e-mail et mot de passe ; chaque utilisateur ne voit que ses projets et leurs données ; quotas par jour ; mot de passe oublié (lien par e-mail) ; appareils connectés (déconnecter l'un ou tous) ; export de toutes ses données (ZIP) ; suppression du compte et de toutes ses données ; pages « Conditions d'utilisation » et « Confidentialité » (modèles à compléter)
 - **Administration** : comptes et leur activité (jamais le contenu des projets), désactiver ou réactiver un compte, lien de nouveau mot de passe, invitations, journal de sécurité
-- **Protections** : limites par adresse IP, refus des requêtes venues d'autres sites, taille des requêtes bornée, contenu réel des fichiers vérifié, mots de passe trop faciles refusés, journal de sécurité, ménage automatique des données périmées
+- **Protections** : limites par adresse IP (adresse lue de façon sûre derrière le proxy, impossible à falsifier), refus des requêtes venues d'autres sites, taille des requêtes bornée pendant leur lecture (même sans Content-Length), aucun script écrit dans les pages (politique de sécurité stricte : seuls les fichiers du site s'exécutent), HTTPS imposé (HSTS) et cookie Secure dès que le site est en https, contenu réel des fichiers vérifié, mots de passe trop faciles refusés, journal de sécurité, ménage automatique des données périmées. Audit complet du 2026-12-08 : voir « Sécurité » plus bas
 - Projets : un par appel d'offres, avec rôle (soumissionnaire ou acheteur), statut, référence, maître d'ouvrage, date limite ; recherche et questions limitées au projet ouvert
 - Lecture des PDF page par page, avec OCR français pour les pages scannées
 - Découpage qui conserve la page et l'article
@@ -271,11 +271,15 @@ Plico est prévu pour plusieurs entreprises à la fois : chaque projet appartien
 | Attaque | Protection |
 | --- | --- |
 | Deviner un mot de passe | 5 échecs par e-mail en 15 min, puis pause ; 30 essais par adresse IP en 15 min ; mots de passe courants, trop répétitifs ou égaux à l'e-mail refusés (10 à 200 caractères) |
-| Inscriptions ou demandes de lien en masse | 10 inscriptions et 5 demandes de lien par heure et par adresse IP ; 1 500 requêtes par 5 min et par adresse sur l'API |
+| Inscriptions ou demandes de lien en masse | 10 inscriptions, 5 demandes de lien et 5 demandes d'accès par heure et par adresse IP ; 1 500 requêtes par 5 min et par adresse sur l'API ; champ piège invisible sur le formulaire de demande d'accès |
+| Adresse IP falsifiée pour échapper aux limites | Derrière le proxy, seule l'adresse ajoutée par le proxy (la plus à droite de `X-Forwarded-For`) est retenue ; celles que le visiteur écrit lui-même sont ignorées (`plico/protect.py`) |
 | Requête forgée depuis un autre site (CSRF) | Cookie `SameSite=Lax`, et toute requête qui modifie quelque chose est refusée si le navigateur la déclare venue d'un autre site (`Sec-Fetch-Site`, `Origin`, y compris l'origine `null`) |
-| Injection de code dans la page (XSS) | Tout texte venu de l'extérieur (documents, avis, e-mails, saisies) passe par `esc()` avant affichage ; `Content-Security-Policy` ; cookie `HttpOnly` |
+| Injection de code dans la page (XSS) | Tout texte venu de l'extérieur (documents, avis, e-mails, réponses de l'IA, saisies) passe par `esc()` avant affichage ; liens limités à `http(s)://` ; `Content-Security-Policy` stricte : `script-src 'self'`, aucun script ni `onclick` écrit dans les pages (`/assets/app.js`, `/assets/landing.js`), donc un texte piégé qui passerait l'échappement ne s'exécuterait pas ; cookie `HttpOnly` |
+| Consignes cachées dans un document (injection de prompt) | Le texte des documents est présenté au modèle comme une donnée, jamais une consigne ; l'agent n'a que des outils de lecture, et chacune de ses propositions attend la validation de l'utilisateur ; ses réponses sont affichées comme du texte (pas de lien ni d'image chargée : `img-src 'self'`), donc rien ne peut être envoyé ailleurs à l'insu de l'utilisateur |
+| En-têtes ajoutés dans un e-mail | Nom, organisation et pays d'une demande d'accès débarrassés des retours à la ligne et caractères de contrôle avant de servir d'objet d'e-mail |
+| Écoute ou détournement de la connexion | HTTPS imposé au navigateur (`Strict-Transport-Security`) et cookie `Secure` dès que `PLICO_PUBLIC_URL` est en `https://` |
 | Fichier piégé | Contenu réel vérifié (premiers octets : un « .pdf » doit être un PDF), fichiers vides refusés, 50 Mo au plus ; noms de fichiers jamais utilisés tels quels sur le disque |
-| Requête énorme | 2 Mo au plus (55 Mo pour les envois de fichiers), refus 413 avant lecture ; Caddy borne aussi la taille |
+| Requête énorme | 2 Mo au plus (55 Mo pour les envois de fichiers) : refus 413 avant lecture si la taille est annoncée, sinon pendant la lecture (envoi « par morceaux ») ; Caddy borne aussi la taille |
 | Accès aux données d'un autre compte | Chaque route vérifie le propriétaire, réponse 404 ; testé route par route |
 | Compte volé | Appareils visibles et déconnectables ; changer de mot de passe ou le réinitialiser déconnecte partout ; l'administrateur peut désactiver le compte |
 | Pages mises en cache | `Cache-Control: no-store` sur l'API ; `Permissions-Policy`, `Cross-Origin-Opener-Policy` |
@@ -283,6 +287,7 @@ Plico est prévu pour plusieurs entreprises à la fois : chaque projet appartien
 - **Journal de sécurité** (`audit_log`) : connexions et refus, inscriptions, changements et réinitialisations de mot de passe, sessions fermées, comptes désactivés, exports, invitations, clés d'IA. Jamais de mot de passe, de jeton ni de clé. Un mauvais mot de passe sur un compte désactivé reste « E-mail ou mot de passe incorrect » : on ne révèle pas l'état du compte à qui ne connaît pas le mot de passe.
 - **Ménage automatique** (worker, toutes les 6 heures) : journal de sécurité après un an, consommation après 400 jours, alertes e-mail après un an, tâches terminées après 30 jours, sessions et liens expirés.
 - **Erreurs** : chaque réponse en erreur a un message en français, y compris les erreurs du framework (route inconnue, méthode non permise…). Dans la page : messages selon le code (413, 429, 502 à 504), bandeau quand la connexion internet est coupée, bouton « Réessayer » sur les pages qui n'ont pas pu se charger.
+- **Audit du 2026-12-08** : toutes les routes passées en revue (propriétaire vérifié partout, y compris pour les identifiants envoyés dans le corps des requêtes), requêtes SQL toutes paramétrées, aucun téléchargement vers une adresse choisie par un utilisateur (pas de SSRF), jetons de session et de réinitialisation hachés, à usage unique et expirants, dépendances sans faille connue (`pip-audit`), aucun secret dans l'historique Git. Corrigés ce jour : adresse IP falsifiable derrière le proxy, taille des envois « par morceaux », scripts écrits dans les pages, HSTS absent, cookie `Secure` dépendant d'une variable oubliable, retours à la ligne dans l'objet d'un e-mail.
 - **Limites** : les compteurs par adresse IP sont en mémoire, propres à un processus serveur (suffisant avec un seul serveur ; au-delà, à mettre en base ou dans Redis).
 - **Fournisseur d'IA** : les documents sont envoyés au fournisseur configuré. L'offre gratuite de Gemini autorise Google à utiliser ces contenus pour améliorer ses produits : pour des dossiers de clients, utiliser une offre payante (quel que soit le fournisseur).
 
@@ -313,7 +318,8 @@ Caddy n'est pas utilisé : Railway fournit le HTTPS et le nom de domaine.
 | Variable | Valeur |
 | --- | --- |
 | `DATABASE_URL` | Référence à la base, par exemple `${{pgvector.DATABASE_URL}}` (nom du service de la base) |
-| `PLICO_SECURE_COOKIES` | `1` |
+| `PLICO_SECURE_COOKIES` | `1` (automatique si `PLICO_PUBLIC_URL` commence par `https://`) |
+| `PLICO_PROXY_HOPS` | `1` (par défaut) : nombre de proxys devant Plico ; voir la vérification de l'étape 5 |
 | `PLICO_PUBLIC_URL` | L'adresse du site, `https://…` |
 | `PLICO_SECRET_KEY` | Générée avec `python -m plico secret-key` |
 | `TZ` | Le fuseau des heures de rappel et de veille, par exemple `Africa/Ouagadougou` (sinon UTC) |
@@ -330,6 +336,8 @@ Caddy n'est pas utilisé : Railway fournit le HTTPS et le nom de domaine.
 python -m plico check-storage           # écrit, relit et efface un fichier d'essai dans les deux buckets ; dit par où partent les e-mails
 python -m plico create-admin ton@email
 ```
+
+Puis connecte-toi et ouvre « Administration > Journal de sécurité » : l'adresse IP de ta connexion doit être la tienne. Si toutes les connexions affichent la même adresse (celle d'un proxy interne), règle `PLICO_PROXY_HOPS=2`.
 
 **Restaurer une sauvegarde** : télécharger le fichier `db/plico-db-AAAA-MM-JJ_HHMM.dump` depuis R2, puis, depuis un poste qui a le client PostgreSQL 18 : `pg_restore --clean --if-exists --no-owner -d "<DATABASE_PUBLIC_URL de la base>" plico-db-AAAA-MM-JJ_HHMM.dump`. Les fichiers, eux, sont déjà dans R2. Si la base est en PostgreSQL 16 ou 17, `pg_restore` signale une erreur sur `transaction_timeout` (un réglage apparu en version 18) : elle est sans conséquence, tout le reste est restauré.
 
