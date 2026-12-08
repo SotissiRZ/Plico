@@ -4,6 +4,11 @@ if (location.hash.startsWith("#/")) location.replace("/app" + location.hash);
 
 document.getElementById("year").textContent = new Date().getFullYear();
 
+// Déjà connecté : le bouton mène à l'application sous son vrai nom.
+fetch("/api/me").then((response) => {
+  if (response.ok) document.getElementById("login-link").textContent = "Ouvrir l'application";
+}).catch(() => {});
+
 const header = document.querySelector("header.top");
 const toggle = document.querySelector(".menu-toggle");
 addEventListener("scroll", () => header.classList.toggle("scrolled", scrollY > 8), {passive: true});

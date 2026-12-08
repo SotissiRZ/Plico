@@ -44,14 +44,14 @@ def test_visitors_get_the_landing_page_and_the_app_lives_at_app(tmp_path):
 
 
 @needs_db
-def test_a_logged_in_user_goes_straight_to_the_app(tmp_path):
+def test_the_public_site_stays_reachable_once_logged_in(tmp_path):
     with fresh_db() as connection:
         accounts.create_user(connection, "u@plico.local", PASSWORD)
     app, client_class = _app(tmp_path)
-    assert 'id="auth"' in _logged_in(app, client_class, "u@plico.local").get("/").text
-    stale = client_class(app)
-    stale.cookies.set("plico_session", "jeton-expire")
-    assert "Demander un accès" in stale.get("/").text  # session inconnue : la page d'accueil
+    home = _logged_in(app, client_class, "u@plico.local").get("/")
+    assert "Demander un accès" in home.text and 'id="auth"' not in home.text  # le site, pas l'application
+    for path in ("/", "/app", "/legal/conditions"):  # une nouvelle version s'affiche sans vider le cache
+        assert client_class(app).get(path).headers["cache-control"] == "no-cache"
 
 
 @needs_db

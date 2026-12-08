@@ -498,29 +498,25 @@ def create_app(
         connection.execute("SELECT 1")
         return {"ok": True}
 
-    @app.get("/legal/{page}", include_in_schema=False)
-    def legal(page: str) -> FileResponse:
+    def page(name: str) -> FileResponse:
+        """Page HTML : toujours revalidée, pour qu'une nouvelle version s'affiche sans vider le cache du navigateur."""
+        return FileResponse(STATIC_DIR / name, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/legal/{name}", include_in_schema=False)
+    def legal(name: str) -> FileResponse:
         pages = {"confidentialite": "legal-confidentialite.html", "conditions": "legal-conditions.html"}
-        if page not in pages:
+        if name not in pages:
             raise HTTPException(404, "Page introuvable")
-        return FileResponse(STATIC_DIR / pages[page])
+        return page(pages[name])
 
     @app.get("/", include_in_schema=False)
-    def home(request: Request) -> FileResponse:
-        """Visiteur : la page de présentation. Compte connecté : directement l'application."""
-        token = request.cookies.get(SESSION_COOKIE)
-        if token:
-            try:
-                with store.connect(settings.database_url) as connection:
-                    if accounts.session_user(connection, token):
-                        return FileResponse(STATIC_DIR / "index.html")
-            except psycopg.Error:
-                return FileResponse(STATIC_DIR / "index.html")  # l'application explique la panne
-        return FileResponse(STATIC_DIR / "landing.html")
+    def home() -> FileResponse:
+        """Le site public, pour tous : un compte connecté y trouve « Ouvrir l'application » au lieu de « Se connecter »."""
+        return page("landing.html")
 
     @app.get("/app", include_in_schema=False)
     def application() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+        return page("index.html")
 
     ASSETS = {"logo.svg": "image/svg+xml", "favicon.svg": "image/svg+xml",
               "app.js": "text/javascript; charset=utf-8", "landing.js": "text/javascript; charset=utf-8"}
