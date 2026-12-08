@@ -1,0 +1,71 @@
+# Intégration continue : à chaque envoi sur GitHub, les tests tournent sur une base PostgreSQL neuve,
+# les dépendances sont comparées aux failles connues et quelques règles du projet sont vérifiées.
+# Une croix rouge sur le commit : ne pas déployer avant d'avoir compris pourquoi.
+name: Vérifications
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"  # chaque lundi : une faille peut être découverte sans que le code change
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (PostgreSQL + pgvector)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16  # la même que docker-compose.yml
+        env:
+          POSTGRES_USER: ao
+          POSTGRES_PASSWORD: ao
+          POSTGRES_DB: ao_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ao -d ao_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://ao:ao@localhost:5432/ao_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"  # celle de l'image Docker
+          cache: pip
+      - name: OCR français (Tesseract), pour le test des pages scannées
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends tesseract-ocr tesseract-ocr-fra
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q -p no:cacheprovider
+
+  checks:
+    name: Failles connues et règles du projet
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Failles connues dans les dépendances Python (pip-audit)
+        run: pip install -q pip-audit==2.10.1 && pip-audit -r requirements.txt --progress-spinner off
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Syntaxe des scripts de l'interface
+        run: for file in src/plico/static/*.js; do node --check "$file"; done
+      - name: Pas de tiret long (cadratin ou demi-cadratin) dans le projet
+        run: |
+          if git grep -n -P "\x{2013}|\x{2014}"; then
+            echo "::error::Tiret long trouvé : remplacez-le par une virgule, deux-points, parenthèses ou un tiret court."
+            exit 1
+          fi
