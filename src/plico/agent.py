@@ -69,6 +69,8 @@ Réponse finale :
 - Reprends montants, dates, délais et références exactement comme dans les passages.
 - Si les passages se contredisent (avenant, rectificatif), signale-le en citant chacun.
 - Texte simple, sans Markdown (ni ** ni #) ; pour une liste, commence les lignes par « - ».
+- Dans ton propre texte, n'utilise jamais de tiret long (tiret cadratin ou demi-cadratin) : préfère la virgule, les deux-points
+  ou les parenthèses. Les citations exactes des documents restent telles quelles.
 - Si l'information n'est pas dans le dossier après recherche, réponds exactement : « {NOT_FOUND} »
 
 Actions :
@@ -177,7 +179,7 @@ TOOLS = [
         "et valide ou refuse.",
         {"type": "object", "properties": {
             "type": {"type": "string", "enum": list(actions.DOCUMENT_TYPES), "description": "Type de document"},
-            "titre": {"type": "string", "description": "Titre : « Demande d'éclaircissements – AO n° 12/2026 »"},
+            "titre": {"type": "string", "description": "Titre : « Demande d'éclaircissements, AO n° 12/2026 »"},
             "contenu": {"type": "string", "description":
                         "Texte complet, sans Markdown ; citations [n] ; [à compléter : …] pour ce qui manque"},
         }, "required": ["type", "titre", "contenu"]},
@@ -429,7 +431,7 @@ class ProjectToolbox:
             if key in LIST_FIELDS:
                 lines.append(f"{label} :")
                 for item in value:
-                    text = item.get("texte") or " – ".join(
+                    text = item.get("texte") or ", ".join(
                         str(item[k]) for k in ("numero", "intitule", "quantite", "estimation",
                                                "caution_provisoire") if item.get(k))
                     lines.append(f"- {text} {refs(item['sources'])}".rstrip())

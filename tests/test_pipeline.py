@@ -906,8 +906,8 @@ def test_fiche_labels_follow_market_type():
     assert (LABELS["public"]["maitre_ouvrage"], LABELS["prive"]["maitre_ouvrage"]) == ("Maître d'ouvrage", "Client")
     fiche = {"fields": {"secteur": {"valeur": "prive", "sources": [1], "status": "cited"},
                         "maitre_ouvrage": {"valeur": "Atlas SARL", "sources": [1], "status": "cited"}}}
-    text = fiche_as_text(fiche)  # type déduit de la fiche ; champs absents = « — »
-    assert "Client : Atlas SARL [1]" in text and "Budget : —" in text
+    text = fiche_as_text(fiche)  # type déduit de la fiche ; champs absents = « non trouvé »
+    assert "Client : Atlas SARL [1]" in text and "Budget : non trouvé" in text
     assert "Maître d'ouvrage : Atlas SARL" in fiche_as_text(fiche, "public")
 
 

@@ -200,7 +200,7 @@ def test_pool_numbers_used_by_proposals_match_the_rendered_sources():
 
 # --- 4b : documents rédigés et go / no-go ------------------------------------------
 
-LETTER = ("Objet : demande d'éclaircissements – appel d'offres n° 12/2026\n\n"
+LETTER = ("Objet : demande d'éclaircissements, appel d'offres n° 12/2026\n\n"
           "1. L'article 9 fixe le dépôt au 15 décembre 2026 à 10 heures [1] : confirmez-vous cette heure ?\n"
           "- Caution : 30 000 dirhams [2] ?\n"
           "Veuillez agréer, Madame, Monsieur, nos salutations distinguées.\n[à compléter : nom du signataire]")
@@ -247,7 +247,7 @@ def test_word_export_removes_citations_and_highlights_what_is_missing():
     assert not question.style.name.startswith("Heading")  # une question n'est pas un titre
     highlighted = [r.text for p in document.paragraphs for r in p.runs if r.font.highlight_color]
     assert highlighted == ["[à compléter : nom du signataire]"]
-    assert filename_for("Demande d'éclaircissements – AO 12/2026") == "demande-declaircissements-ao-12-2026.docx"
+    assert filename_for("Demande d'éclaircissements : AO 12/2026") == "demande-declaircissements-ao-12-2026.docx"
 
 
 def test_agent_drafts_a_document_without_saving_it(monkeypatch):

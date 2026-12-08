@@ -75,7 +75,7 @@ def test_world_bank_notices_are_read_since_the_last_run():
 
 def _bulletin() -> bytes:
     document = pymupdf.open()
-    texts = ["Quotidien des marchés publics n°4514 — Résultats provisoires\nDemande de prix n°2026-001/ANCIEN attribuée.",
+    texts = ["Quotidien des marchés publics n°4514 : Résultats provisoires\nDemande de prix n°2026-001/ANCIEN attribuée.",
              "AVIS DE DEMANDE DE PRIX\nN°2026-00019/MESFPT/SG/DMP\nAcquisition de matériels informatiques.\n"
              "Date limite de dépôt : 15 décembre 2026 à 9 heures."]
     for text in texts:
@@ -247,7 +247,7 @@ def test_digest_lists_score_deadline_reason_and_risk():
 
 
 def _wb_api(notice_id="W1"):
-    return {"procnotices": [{"id": notice_id, "notice_text": "<p>Premier paragraphe : fourniture.</p>" + "<p>Clause — longue.</p>" * 300 + "<p>Second : "
+    return {"procnotices": [{"id": notice_id, "notice_text": "<p>Premier paragraphe : fourniture.</p>" + "<p>Clause, longue.</p>" * 300 + "<p>Second : "
                              "date limite le 20 décembre 2026.</p>"}]}
 
 
@@ -263,7 +263,7 @@ def test_notice_documents_come_from_the_official_text():
     with pymupdf.open(stream=content, filetype="pdf") as document:
         text = "".join(page.get_text() for page in document)
     assert name == "Avis-MA-IT-01.pdf" and "Premier paragraphe" in text and "Second" in text and "Maroc" in text
-    assert text.count("Clause — longue.") == 300  # un long avis coule sur plusieurs pages, rien de perdu
+    assert text.count("Clause, longue.") == 300  # un long avis coule sur plusieurs pages, rien de perdu
     burkina = {**bank, "source": "dgcmef_bf", "page": 2, "url": "https://dgcmef.gov.bf/q.pdf#page=2"}
     _name, content = veille.notice_document(fetcher, burkina)
     with pymupdf.open(stream=content, filetype="pdf") as document:

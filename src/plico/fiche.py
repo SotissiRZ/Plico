@@ -313,11 +313,11 @@ def fiche_as_text(fiche: dict, market_type: str | None = None) -> str:
             if value:
                 lines.append(f"{label} :")
                 for item in value:
-                    text = item.get("texte") or " – ".join(
+                    text = item.get("texte") or ", ".join(
                         str(item[k]) for k in ("numero", "intitule", "quantite", "estimation", "caution_provisoire")
                         if item.get(k))
                     lines.append(f"  - {text} {item['sources']} {marks[item['status']]}".rstrip())
         else:
-            shown = f"{value['valeur']} {value['sources']} {marks[value['status']]}".rstrip() if value else "—"
+            shown = f"{value['valeur']} {value['sources']} {marks[value['status']]}".rstrip() if value else "non trouvé"
             lines.append(f"{label} : {shown}")
     return "\n".join(lines)

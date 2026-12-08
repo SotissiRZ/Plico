@@ -35,7 +35,7 @@ def send_mail(settings: Settings, to: str, subject: str, body: str, transport: h
     if settings.smtp_host:
         _send_smtp(settings, to, subject, body)
         return True
-    log.info("E-mail non envoyé (ni BREVO_API_KEY ni SMTP_HOST) — à : %s — objet : %s\n%s", to, subject, body)
+    log.info("E-mail non envoyé (ni BREVO_API_KEY ni SMTP_HOST), à : %s, objet : %s\n%s", to, subject, body)
     return False
 
 

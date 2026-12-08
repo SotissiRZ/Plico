@@ -363,7 +363,7 @@ def suggest(connection: psycopg.Connection, project: dict, generator) -> int:
         f'demandé(s)) : {t["label"]}' + (f' (extrait : {t["sources"][0]["content"][:300]})' if t["sources"] else "")
         for t in tasks)
         + "\n\nPièces de l'entreprise :\n" + ("\n".join(
-            f'- piece_id={d["id"]} : {DOCUMENT_KINDS[d["kind"]]} — {d["label"]}' for d in documents.values()) or "(aucune)")
+            f'- piece_id={d["id"]} : {DOCUMENT_KINDS[d["kind"]]} · {d["label"]}' for d in documents.values()) or "(aucune)")
         + "\n\nDocuments rédigés pour ce marché :\n" + ("\n".join(
             f'- document_id={d["id"]} : {d["title"]}' for d in drafts.values()) or "(aucun)"))
     raw = generator.generate(MATCH_INSTRUCTION, prompt, schema=PieceMatches)
@@ -402,7 +402,7 @@ def attachment_key(storage: Storage, project_id: int, provider: dict) -> str:
 def bordereau(project: dict, state: dict) -> bytes:
     """Bordereau des pièces : la liste numérotée, dans l'ordre de la checklist, avec leur état."""
     document = Document()
-    document.add_heading(f"Bordereau des pièces — {project['name']}", level=1)
+    document.add_heading(f"Bordereau des pièces : {project['name']}", level=1)
     if project.get("reference"):
         document.add_paragraph(f"Référence : {project['reference']}")
     if state["deadline"]:

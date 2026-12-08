@@ -157,7 +157,7 @@ def extract_notices(email: dict, generator, user_id: int, today: date) -> list[d
             "reference": (item.reference or "").strip()[:200] or None, "published_on": today,
             "deadline": datetime.fromisoformat(iso).astimezone() if iso else None, "url": link, "page": None,
             "verified": verified, "owner_id": user_id, "sender": email["sender"],
-            "summary": f"{item.type or 'Avis'} {item.reference or ''} — {title}. {item.acheteur or ''}. "
+            "summary": f"{item.type or 'Avis'} {item.reference or ''} : {title}. {item.acheteur or ''}. "
                        f"{item.resume}"[:veille.SUMMARY_CHARS],
         })
     return notices

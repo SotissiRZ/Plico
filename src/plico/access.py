@@ -64,7 +64,7 @@ def _pending(connection: psycopg.Connection, request_id: int) -> dict:
 def invite(connection: psycopg.Connection, request_id: int, admin_id: int) -> tuple[dict, str]:
     """Crée le code d'invitation de la demande et la marque « invitée ». Renvoie (demande, code)."""
     request = _pending(connection, request_id)
-    note = " — ".join(part for part in (request["name"], request["organization"]) if part)
+    note = ", ".join(part for part in (request["name"], request["organization"]) if part)
     code, invitation = accounts.create_invitation(connection, admin_id, note)
     connection.execute("UPDATE access_requests SET status = 'invitee', handled_at = now(), invitation_id = %s "
                        "WHERE id = %s", (invitation["id"], request_id))

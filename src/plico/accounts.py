@@ -375,7 +375,7 @@ def reset_email(link: str) -> tuple[str, str]:
         "Pour en choisir un, ouvrez ce lien (valable 1 heure, une seule fois) :", "",
         link, "",
         "Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail : votre mot de passe actuel",
-        "reste valable.", "", "— Plico"]))
+        "reste valable.", "", "L'équipe Plico"]))
 
 
 def delete_account(connection: psycopg.Connection, user_id: int, password: str, storage) -> int:

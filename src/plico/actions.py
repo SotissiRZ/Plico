@@ -398,7 +398,7 @@ def follow_up_text(tasks: list[dict], proposals: list[dict], drafts: list[dict] 
         return "Le suivi du projet est vide : aucune tâche, aucun document, aucune proposition en attente."
     lines = [f"Suivi du projet ({sum(t['done'] for t in tasks)}/{len(tasks)} fait) :"]
     for task in tasks:
-        when = f" — {task['due_at'].astimezone():%d/%m/%Y %H:%M}" if task["due_at"] else ""
+        when = f", le {task['due_at'].astimezone():%d/%m/%Y %H:%M}" if task["due_at"] else ""
         lines.append(f"- [{'fait' if task['done'] else 'à faire'}] {KINDS[task['kind']]} : {task['label']}{when}")
     for draft in drafts:
         lines.append(f"Document rédigé : « {draft['title']} » ({DOCUMENT_TYPES.get(draft['doc_type'], 'document')})")

@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Plico — l'assistant des appels d'offres</title>
+<title>Plico, l'assistant des appels d'offres</title>
 <meta name="description" content="Plico lit vos dossiers d'appels d'offres, en tire l'essentiel avec la page source, suit vos échéances et vous aide à préparer une réponse complète. Pour les entreprises et les acheteurs.">
-<meta property="og:title" content="Plico — l'assistant des appels d'offres">
+<meta property="og:title" content="Plico, l'assistant des appels d'offres">
 <meta property="og:description" content="Fiche de synthèse sourcée, questions au dossier, échéances, pièces à fournir et veille des avis : répondez aux appels d'offres sans rien laisser passer.">
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#1a3fae">
@@ -212,8 +212,8 @@
   .faq details { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 0 22px; }
   .faq summary { cursor: pointer; list-style: none; padding: 18px 0; font-weight: 650; color: var(--navy); display: flex; justify-content: space-between; gap: 16px; font-size: 16.5px; }
   .faq summary::-webkit-details-marker { display: none; }
-  .faq summary::after { content: "+"; font-size: 22px; line-height: 1; color: var(--blue); font-weight: 400; }
-  .faq details[open] summary::after { content: "–"; }
+  .faq summary::after { content: "+"; font-size: 22px; line-height: 1; color: var(--blue); font-weight: 400; transition: transform .2s; }
+  .faq details[open] summary::after { transform: rotate(45deg); }
   .faq details p { margin: 0 0 18px; color: var(--muted); }
 
   /* Demande d'accès */

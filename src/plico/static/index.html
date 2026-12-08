@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Plico — appels d'offres</title>
+<title>Plico, l'assistant des appels d'offres</title>
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <meta name="robots" content="noindex">
 <style>
@@ -517,7 +517,7 @@
   <form method="dialog" id="project-form">
     <h1 id="dialog-title">Nouveau projet</h1>
     <label class="field"><span>Nom du projet *</span>
-      <input name="name" required maxlength="200" placeholder="Ex. : Maintenance du parc informatique – Commune X">
+      <input name="name" required maxlength="200" placeholder="Ex. : Maintenance du parc informatique, Commune X">
     </label>
     <div class="field"><span>Votre rôle</span>
       <div class="role-choice" id="role-choice"></div>
@@ -1179,7 +1179,7 @@ async function uploadFiles(files) {
       added += 1;
       finishUpload(line, `<span class="ok">✓</span> ${esc(r.filename)} : ${r.pages} pages`
         + (r.ocr_pages ? ` (${r.ocr_pages} lues par OCR)` : "") + `, ${r.chunks} morceaux`
-        + (r.unreadable_pages ? ` <span class="warn">— ⚠ ${r.unreadable_pages} page(s) scannée(s) `
+        + (r.unreadable_pages ? ` <span class="warn">· ⚠ ${r.unreadable_pages} page(s) scannée(s) `
            + `non lue(s) : l'OCR (Tesseract) n'est pas installé.</span>` : ""), r.unreadable_pages > 0);
     } catch (error) {
       finishUpload(line, `<span class="err">✕ ${esc(file.name)} : ${esc(error.message)}</span>`, true);
@@ -1422,8 +1422,8 @@ function drawFiche() {
     <table class="doc-table" style="margin-top:0"><thead><tr><th>N°</th><th>Intitulé</th>
       ${hasQuantity ? "<th>Quantité</th>" : ""}<th>Estimation</th><th>${esc(L.caution_provisoire)}</th><th></th></tr></thead>
     <tbody>${lots.map((lot) => `<tr><td>${esc(lot.numero)}</td><td class="name">${esc(lot.intitule)}</td>
-      ${hasQuantity ? `<td>${esc(lot.quantite || "—")}</td>` : ""}
-      <td>${esc(lot.estimation || "—")}</td><td>${esc(lot.caution_provisoire || "—")}</td>
+      ${hasQuantity ? `<td>${esc(lot.quantite || "-")}</td>` : ""}
+      <td>${esc(lot.estimation || "-")}</td><td>${esc(lot.caution_provisoire || "-")}</td>
       <td style="white-space:nowrap">${cites(lot.sources)}${statusMark(lot)}</td></tr>`).join("")}</tbody></table></section>` : "";
   const list = (key) => `<section class="panel fiche-section"><h3>${esc(L[key])}</h3>
     ${(f[key] || []).length ? itemList(f[key]) : `<p class="muted" style="margin:0">Non trouvé dans les documents.</p>`}</section>`;
@@ -1701,8 +1701,8 @@ function proposalCard(snapshot) {
   const kind = p.kind || "taches";
   const body = kind === "document" ? documentProposal(p, pending, status)
     : kind === "go_no_go" ? goNoGoProposal(p, pending, status) : tasksProposal(p, pending, status);
-  const subtitle = !pending ? "" : {document: " — rien n'est enregistré avant ta relecture",
-                                    go_no_go: " — c'est toi qui décides"}[kind] || " — rien n'est ajouté sans ton accord";
+  const subtitle = !pending ? "" : {document: " : rien n'est enregistré avant ta relecture",
+                                    go_no_go: " : c'est toi qui décides"}[kind] || " : rien n'est ajouté sans ton accord";
   return `<div class="proposal ${status}" data-proposal="${p.id}" data-kind="${kind}">
     <div class="proposal-head"><b>${pending ? "À valider : " : ""}${esc(p.title)}</b>
       <span class="muted">Proposé par l'agent${subtitle}</span></div>
@@ -1763,7 +1763,7 @@ function goNoGoProposal(p, pending, status) {
   const it = p.items[0], E = state.meta.evaluations, R = state.meta.recommendations;
   const rows = it.criteria.map((c) => `<tr>
       <td><b>${esc(c.criterion)}</b></td>
-      <td>${esc(c.requirement || "—")} ${itemMark(c)} ${sourceLinks(c.sources)}</td>
+      <td>${esc(c.requirement || "-")} ${itemMark(c)} ${sourceLinks(c.sources)}</td>
       <td><span class="badge eval-${c.evaluation}">${esc(E[c.evaluation])}</span></td>
       <td class="muted">${esc(c.comment)}</td></tr>`).join("");
   const count = (e) => it.criteria.filter((c) => c.evaluation === e).length;
@@ -1780,7 +1780,7 @@ function goNoGoProposal(p, pending, status) {
        <button data-reject="${p.id}">Ignorer</button>`
     : status === "validee"
       ? `<span class="${outcome.decision === "go" ? "ok" : "err"}"><b>Ta décision : ${outcome.decision === "go" ? "Go, je réponds" : "No-go, je ne réponds pas"}</b></span>
-         <span class="muted">${outcome.followed_recommendation ? "conforme à l'avis de l'agent" : "différente de l'avis de l'agent"}${outcome.note ? ` — « ${esc(outcome.note)} »` : ""}</span>`
+         <span class="muted">${outcome.followed_recommendation ? "conforme à l'avis de l'agent" : "différente de l'avis de l'agent"}${outcome.note ? ` : « ${esc(outcome.note)} »` : ""}</span>`
       : `<span class="muted">Analyse ignorée : aucune décision prise</span>`;
   return {html, footer};
 }
@@ -1925,7 +1925,7 @@ async function renderSuivi() {
     <div class="panel" style="margin-top:${pending.length ? 16 : 0}px">
       ${decided ? `<p style="margin-top:0" class="${decided.decision === "go" ? "ok" : "err"}"><b>Décision : `
         + `${decided.decision === "go" ? "Go, je réponds" : "No-go, je ne réponds pas"}</b>
-        <span class="muted">le ${esc(formatDate(decision.decided_at))}${decided.note ? ` — « ${esc(decided.note)} »` : ""}</span></p>` : ""}
+        <span class="muted">le ${esc(formatDate(decision.decided_at))}${decided.note ? ` : « ${esc(decided.note)} »` : ""}</span></p>` : ""}
       ${tasks.length ? `<h2>Suivi du projet · ${done}/${tasks.length} fait</h2>
         <div class="progress"><span style="width:${Math.round(100 * done / tasks.length)}%"></span></div>
         ${section("echeance", "Échéancier", "par date")}
@@ -2406,7 +2406,7 @@ async function renderVeille() {
         Activer la veille du matin</label>
       <label class="check-row"><input type="checkbox" id="watch-email" ${s.email ? "checked" : ""}>
         Recevoir chaque matin par e-mail les meilleurs nouveaux avis (note de 50 ou plus)
-        ${data.email_enabled ? "" : `<span class="muted">— envoi d'e-mails pas encore configuré sur ce serveur</span>`}</label>
+        ${data.email_enabled ? "" : `<span class="muted">(envoi d'e-mails pas encore configuré sur ce serveur)</span>`}</label>
       <p class="muted" style="font-size:13px;margin:10px 0 0">Pays visés (aucun coché : tous) :</p>
       <div class="country-grid">${data.countries.map((c) => `<label><input type="checkbox" value="${esc(c)}" ${chosen.has(c) ? "checked" : ""}>${esc(c)}</label>`).join("")}</div>
       <label class="field"><span>Mots-clés <span class="muted">(facultatif, en plus de ta présentation)</span></span>
@@ -2724,7 +2724,7 @@ $("#account-delete").addEventListener("click", async () => {
 });
 
 // --- Administration : comptes, invitations, journal de sécurité (administrateurs seulement) -------
-const shortDateTime = (iso) => iso ? new Date(iso).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"}) : "—";
+const shortDateTime = (iso) => iso ? new Date(iso).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"}) : "-";
 
 async function renderAdmin() {
   state.project = null;
@@ -2758,7 +2758,7 @@ async function renderAdmin() {
   const eventRow = (a) => `<tr>
       <td style="white-space:nowrap">${esc(shortDateTime(a.created_at))}</td>
       <td>${esc(audit.labels[a.event] || a.event)}${a.detail ? `<div class="muted" style="font-size:12px">${esc(a.detail)}</div>` : ""}</td>
-      <td>${esc(a.user_email || "—")}${a.actor_email && a.actor_email !== a.user_email
+      <td>${esc(a.user_email || "-")}${a.actor_email && a.actor_email !== a.user_email
         ? `<div class="muted" style="font-size:12px">par ${esc(a.actor_email)}</div>` : ""}</td>
       <td class="muted">${esc(a.ip || "")}</td></tr>`;
   const pending = requests.requests.filter((r) => r.status === "nouvelle");

@@ -58,7 +58,7 @@ COUNTRIES = {
     "Afrique de l'Ouest et du Centre (régional)": "Western and Central Africa",
 }
 FROM_BANK = {bank: name for name, bank in COUNTRIES.items()}
-SOURCES = {"banque_mondiale": "Banque mondiale", "dgcmef_bf": "Burkina Faso — Quotidien des marchés publics",
+SOURCES = {"banque_mondiale": "Banque mondiale", "dgcmef_bf": "Quotidien des marchés publics (Burkina Faso)",
            "alerte_email": "Alerte e-mail d'un portail"}
 
 
@@ -276,7 +276,7 @@ class DgcmefSource:
             "buyer": item.acheteur, "country": "Burkina Faso", "notice_type": item.type,
             "reference": item.reference.strip(), "published_on": today, "deadline": deadline,
             "url": f"{url}#page={item.page}", "page": item.page, "verified": verified,
-            "summary": f"{item.type} {item.reference} — {item.objet}. {item.acheteur or ''}. {item.resume}"[:SUMMARY_CHARS],
+            "summary": f"{item.type} {item.reference} : {item.objet}. {item.acheteur or ''}. {item.resume}"[:SUMMARY_CHARS],
         }
 
 
@@ -390,10 +390,10 @@ def match_user(connection: psycopg.Connection, user_id: int, profile: dict, embe
     for start in range(0, len(candidates), SCORE_BATCH):
         batch = candidates[start:start + SCORE_BATCH]
         listing = "\n\n".join(
-            f'<avis id="{c["id"]}">\n{c["title"]}\nAcheteur : {c["buyer"] or "?"} — Pays : {c["country"]} — '
-            f'Type : {c["notice_type"] or "?"} — Date limite : {c["deadline"]:%d/%m/%Y}\n{c["summary"][:1500]}\n</avis>'
+            f'<avis id="{c["id"]}">\n{c["title"]}\nAcheteur : {c["buyer"] or "?"} · Pays : {c["country"]} · '
+            f'Type : {c["notice_type"] or "?"} · Date limite : {c["deadline"]:%d/%m/%Y}\n{c["summary"][:1500]}\n</avis>'
             if c["deadline"] else
-            f'<avis id="{c["id"]}">\n{c["title"]}\nAcheteur : {c["buyer"] or "?"} — Pays : {c["country"]}\n'
+            f'<avis id="{c["id"]}">\n{c["title"]}\nAcheteur : {c["buyer"] or "?"} · Pays : {c["country"]}\n'
             f'{c["summary"][:1500]}\n</avis>' for c in batch)
         raw = generator.generate(SCORE_INSTRUCTION, f"Profil de l'entreprise :\n{text}\n\nAvis :\n\n{listing}",
                                  schema=NoticeScores)
@@ -447,7 +447,7 @@ def digest(items: list[dict], public_url: str) -> tuple[str, str]:
         lines.append(f"  Avis : {item['url']}")
     lines += ["", f"Tous les avis, et « Créer le projet » : {public_url}/#/veille", "",
               "La note est un avis de Plico : vérifiez toujours l'avis officiel.",
-              "Cet e-mail se désactive dans Plico, « Veille des appels d'offres ».", "", "— Plico"]
+              "Cet e-mail se désactive dans Plico, « Veille des appels d'offres ».", "", "L'équipe Plico"]
     return subject, "\n".join(lines)
 
 
@@ -524,7 +524,7 @@ def notice_document(fetcher: Fetcher, notice: dict) -> tuple[str, bytes]:
         if rows and rows[0].get("notice_text"):
             body = _html_paragraphs(rows[0]["notice_text"])
     header = [f"Source : {SOURCES.get(notice['source'], notice['source'])}"
-              + (f" — {notice['url']}" if notice.get("url") else "")
+              + (f" : {notice['url']}" if notice.get("url") else "")
               + (f" (reçue de {notice['sender']})" if notice.get("sender") else ""),
               f"Pays : {notice.get('country') or '?'} · Acheteur : {notice.get('buyer') or '?'}",
               f"Référence : {notice.get('reference') or '?'} · Type : {notice.get('notice_type') or '?'}",

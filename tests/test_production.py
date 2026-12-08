@@ -147,7 +147,7 @@ def test_reminder_digest_groups_late_today_and_soon():
     subject, body = reminders.digest(items, now, "https://plico.exemple")
     assert subject == "Plico : 3 échéances à suivre dont 1 en retard"
     assert body.index("En retard") < body.index("Aujourd'hui") < body.index("Dans les 3 prochains jours")
-    assert "14/12/2026 à 10:00 · Dépôt des plis (échéance) — Témara" in body
+    assert "14/12/2026 à 10:00 · Dépôt des plis (échéance) · Témara" in body
     assert "https://plico.exemple/#/p/2/suivi" in body
 
 

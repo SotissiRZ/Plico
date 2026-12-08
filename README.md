@@ -164,7 +164,7 @@ Mesures avec Gemini (offre gratuite), sur des dossiers fictifs dont les informat
 | Dossier | Questions | Fiche de synthèse |
 | --- | --- | --- |
 | 50 pages (189 morceaux) | information retrouvée page 49, en 1 à 3 s | toutes les informations clés retrouvées et vérifiées |
-| 200 pages (607 morceaux) | — | **lecture intégrale en 13 s** : les 7 informations clés retrouvées à la bonne page (1, 63, 118, 152, 177, 191, 199), toutes vérifiées |
+| 200 pages (607 morceaux) | - | **lecture intégrale en 13 s** : les 7 informations clés retrouvées à la bonne page (1, 63, 118, 152, 177, 191, 199), toutes vérifiées |
 
 La fiche lit **tout le dossier** tant qu'il tient dans la fenêtre du modèle (environ 1 000 pages pour une fenêtre d'un million de jetons) ; au-delà, elle revient aux passages les plus pertinents et le signale. L'import est freiné par le quota gratuit des embeddings (100 morceaux par minute : environ une minute pour 50 pages). Limite : 50 Mo par fichier.
 

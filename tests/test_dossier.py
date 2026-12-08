@@ -45,7 +45,7 @@ class Matcher:
         import re
 
         tasks = dict(re.findall(r"task_id=(\d+) \(\d+ document\(s\) demandé\(s\)\) : ([^\n]+)", prompt))
-        pieces = re.findall(r"piece_id=(\d+) : ([^—]+)— ([^\n]+)", prompt)
+        pieces = re.findall(r"piece_id=(\d+) : ([^·]+)· ([^\n]+)", prompt)
         matches = []
         for task_id, label in tasks.items():
             if "fiscale" in label:

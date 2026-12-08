@@ -47,9 +47,9 @@ def digest(items: list[dict], now: datetime, public_url: str) -> tuple[str, str]
                 when = f"{item['due_at'].astimezone():%d/%m/%Y}"
                 if (item["due_at"].astimezone().hour, item["due_at"].astimezone().minute) != (0, 0):
                     when += f" à {item['due_at'].astimezone():%H:%M}"
-                lines.append(f"- {when} · {item['label']} ({KINDS[item['kind']].lower()}) — {item['project_name']}")
+                lines.append(f"- {when} · {item['label']} ({KINDS[item['kind']].lower()}) · {item['project_name']}")
                 lines.append(f"  {public_url}/#/p/{item['project_id']}/suivi")
-    lines += ["", "Ces rappels se désactivent dans Plico, « Mon compte ».", "", "— Plico"]
+    lines += ["", "Ces rappels se désactivent dans Plico, « Mon compte ».", "", "L'équipe Plico"]
     return subject, "\n".join(lines)
 
 

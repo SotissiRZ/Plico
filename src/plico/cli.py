@@ -228,8 +228,8 @@ def run() -> None:
             print(f"Nouveaux avis : {report['added']} · avis notés : {report['scored']}")
             for source in watch_module.source_status(connection):
                 print(f"  {source['label']} : {source['last_items']} nouveaux"
-                      + (f" — erreur : {source['last_error']}" if source["last_error"] else "")
-                      + (f" — dernier lu : {source['cursor']}" if source["cursor"] else ""))
+                      + (f" · erreur : {source['last_error']}" if source["last_error"] else "")
+                      + (f" · dernier lu : {source['cursor']}" if source["cursor"] else ""))
             if user:
                 for match in watch_module.matches(connection, user["id"])[:10]:
                     when = f"{match['deadline']:%d/%m/%Y}" if match["deadline"] else "date ?"
@@ -350,7 +350,7 @@ def run() -> None:
                 print(
                     f"{result['filename']} : {result['pages']} pages "
                     f"({result['ocr_pages']} OCR), {result['chunks']} morceaux"
-                    + (f" — ⚠ {skipped} page(s) scannée(s) non lue(s), OCR absent" if skipped else "")
+                    + (f" · ⚠ {skipped} page(s) scannée(s) non lue(s), OCR absent" if skipped else "")
                 )
             if failures:
                 raise SystemExit(f"{failures} fichier(s) non indexé(s).")
