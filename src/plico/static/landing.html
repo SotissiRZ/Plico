@@ -261,6 +261,38 @@
     .form-card { padding: 22px; }
   }
 
+  /* Prise en main : six étapes, chacune avec l'écran où elle se fait */
+  .guide { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; counter-reset: g; }
+  .guide .card { position: relative; padding: 26px 26px 22px; }
+  .guide .card::before { counter-increment: g; content: counter(g); width: 38px; height: 38px; border-radius: 50%;
+                         background: var(--navy); color: #fff; display: grid; place-items: center; font-weight: 700; }
+  .guide .card h3 { margin-top: 16px; }
+  .guide .where { display: inline-flex; margin-top: 14px; font-size: 12.5px; font-weight: 600; color: var(--blue-dark);
+                  background: var(--blue-soft); border-radius: 999px; padding: 3px 10px; }
+  .needs { display: flex; justify-content: center; gap: 12px 30px; flex-wrap: wrap; margin-top: 36px; color: var(--muted); font-size: 15px; }
+  .needs span { display: inline-flex; gap: 8px; align-items: center; }
+  .needs svg { color: var(--ok); flex: none; }
+  @media (max-width: 960px) { .guide { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 620px) { .guide { grid-template-columns: 1fr; } }
+
+  /* Tarifs */
+  .plans { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; align-items: stretch; }
+  .plan { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 30px; display: flex; flex-direction: column; }
+  .plan.main { border: 2px solid var(--blue); box-shadow: 0 24px 48px -24px rgba(36, 87, 214, .45); position: relative; }
+  .plan .tag { position: absolute; top: -13px; left: 30px; background: var(--blue); color: #fff; font-size: 12.5px; font-weight: 700;
+               padding: 4px 12px; border-radius: 999px; }
+  .plan h3 { margin: 0; font-size: 19px; color: var(--navy); }
+  .plan .for { margin: 4px 0 18px; color: var(--muted); font-size: 14.5px; }
+  .plan .price { font-size: 40px; font-weight: 800; letter-spacing: -.03em; color: var(--navy); line-height: 1.1; }
+  .plan .price small { font-size: 15px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+  .plan .terms { color: var(--muted); font-size: 14px; margin: 6px 0 20px; min-height: 42px; }
+  .plan ul { list-style: none; padding: 0; margin: 0 0 26px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+  .plan li { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; }
+  .plan li svg { flex: none; color: var(--ok); margin-top: 3px; }
+  .plan .btn { width: 100%; }
+  .price-note { text-align: center; color: var(--muted); font-size: 14.5px; max-width: 760px; margin: 30px auto 0; }
+  @media (max-width: 960px) { .plans { grid-template-columns: 1fr; max-width: 520px; margin-inline: auto; } }
+
   /* Pied de page */
   footer { background: #0b142e; color: #9aa6c4; padding: 52px 0 34px; font-size: 14.5px; }
   footer .wrap { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 36px; }
@@ -283,8 +315,9 @@
     <a class="logo" href="/" aria-label="Plico, accueil"><img src="/assets/logo.svg" alt="" width="34" height="34">Plico</a>
     <nav aria-label="Navigation principale">
       <a href="#fonctionnalites">Fonctionnalités</a>
-      <a href="#methode">Comment ça marche</a>
+      <a href="#methode">Prise en main</a>
       <a href="#pour-qui">Pour qui</a>
+      <a href="#tarifs">Tarifs</a>
       <a href="#questions">Questions</a>
     </nav>
     <div class="actions">
@@ -315,6 +348,7 @@
           <span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Chaque réponse cite sa page</span>
           <span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>PDF scannés compris</span>
           <span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Vous gardez la décision</span>
+          <span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Gratuit pendant la bêta</span>
         </div>
       </div>
 
@@ -413,27 +447,57 @@
     </div>
   </section>
 
-  <!-- Comment ça marche -->
+  <!-- Prise en main -->
   <section class="block alt" id="methode">
     <div class="wrap">
       <div class="section-head center">
-        <div class="kicker">Comment ça marche</div>
-        <h2>Du dossier reçu au pli déposé</h2>
-        <p>Un projet par appel d'offres, avec ses documents, ses questions et son suivi.</p>
+        <div class="kicker">Prise en main</div>
+        <h2>Du dossier reçu au pli déposé, en six étapes</h2>
+        <p>Un projet par appel d'offres, avec ses documents, sa fiche, ses questions et son suivi. Voici comment
+          vous l'utilisez au quotidien.</p>
       </div>
-      <div class="steps">
-        <div class="step">
-          <h3>Importez le dossier</h3>
-          <p>Glissez le règlement de consultation, le cahier des charges et leurs annexes en PDF, y compris les pages scannées.</p>
-        </div>
-        <div class="step">
-          <h3>Plico analyse et vous montre</h3>
-          <p>Fiche de synthèse, pièces à fournir, échéances : tout est proposé avec sa source, et rien n'est ajouté sans votre accord.</p>
-        </div>
-        <div class="step">
-          <h3>Vous décidez et déposez</h3>
-          <p>Go ou no-go, dossier complet, pièces à jour : vous signez et vous déposez. Plico ne dépose jamais à votre place.</p>
-        </div>
+      <div class="guide">
+        <article class="card">
+          <h3>Créez votre compte</h3>
+          <p>Demandez un accès : vous recevez par e-mail un lien personnel d'inscription. Choisissez votre mot de passe,
+            c'est prêt.</p>
+          <span class="where">Page d'accueil · Demander un accès</span>
+        </article>
+        <article class="card">
+          <h3>Présentez votre entreprise</h3>
+          <p>Activités, références, chiffre d'affaires, signataire. Plico s'en sert pour le go / no-go, vos courriers et le
+            tri de la veille. Rangez aussi vos attestations une fois pour toutes.</p>
+          <span class="where">Mon entreprise · Mes pièces</span>
+        </article>
+        <article class="card">
+          <h3>Créez un projet et déposez le dossier</h3>
+          <p>Glissez les PDF reçus (avis, règlement, cahier des charges, bordereau, annexes), pages scannées comprises.
+            Depuis la veille, un clic suffit pour créer le projet.</p>
+          <span class="where">Nouveau projet · Documents</span>
+        </article>
+        <article class="card">
+          <h3>Lisez la fiche de synthèse</h3>
+          <p>En une à deux minutes : date limite, montants, caution, lots, critères, pièces à fournir. Chaque valeur
+            renvoie à sa page, et ce qui manque est signalé.</p>
+          <span class="where">Onglet Fiche</span>
+        </article>
+        <article class="card">
+          <h3>Posez vos questions, faites préparer</h3>
+          <p>« Quelle qualification pour le lot 2 ? » La réponse cite le document. L'agent propose aussi la checklist,
+            l'échéancier et vos courriers : vous validez ce que vous gardez.</p>
+          <span class="where">Onglets Questions et Suivi</span>
+        </article>
+        <article class="card">
+          <h3>Décidez, complétez, déposez</h3>
+          <p>Aide au go / no-go, pièces associées aux exigences, validité vérifiée à la date limite, rappels par e-mail.
+            Vous signez et déposez : Plico ne dépose jamais à votre place.</p>
+          <span class="where">Onglet Dossier</span>
+        </article>
+      </div>
+      <div class="needs">
+        <span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Rien à installer : un navigateur suffit</span>
+        <span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Ordinateur, tablette ou téléphone</span>
+        <span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Prêt en quelques minutes</span>
       </div>
     </div>
   </section>
@@ -508,6 +572,61 @@
     </div>
   </section>
 
+  <!-- Tarifs -->
+  <section class="block" id="tarifs">
+    <div class="wrap">
+      <div class="section-head center">
+        <div class="kicker">Tarifs</div>
+        <h2>Gratuit pendant la bêta</h2>
+        <p>Toutes les fonctionnalités sont ouvertes, sans carte bancaire. Vous ne payez rien tant que dure la bêta.</p>
+      </div>
+      <div class="plans">
+        <article class="plan main">
+          <span class="tag">Offre actuelle</span>
+          <h3>Bêta</h3>
+          <p class="for">Pour découvrir Plico sur vos vrais dossiers</p>
+          <div class="price">0 <small>MAD / mois</small></div>
+          <p class="terms">Pendant toute la durée de la bêta, sur invitation.</p>
+          <ul>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Toutes les fonctionnalités : fiche, questions, suivi, dossier, rédaction, veille</li>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>40 questions ou analyses par jour</li>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>300 pages importées par jour, 5 000 pages stockées</li>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Rappels et veille par e-mail chaque matin</li>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Export de toutes vos données à tout moment</li>
+          </ul>
+          <a class="btn btn-primary btn-lg" href="#acces">Demander un accès</a>
+        </article>
+        <article class="plan">
+          <h3>Votre clé d'IA</h3>
+          <p class="for">Pour un usage intensif, sans quota journalier</p>
+          <div class="price">0 <small>MAD côté Plico</small></div>
+          <p class="terms">Vous payez directement votre fournisseur d'IA, selon votre consommation.</p>
+          <ul>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Plus de limite de questions par jour</li>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Google Gemini, Anthropic Claude, OpenAI, Mistral et d'autres</li>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Clé vérifiée puis enregistrée chiffrée, jamais réaffichée</li>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Activable et retirable à tout moment dans « Mon compte »</li>
+          </ul>
+          <a class="btn btn-ghost btn-lg" href="#acces">Commencer par la bêta</a>
+        </article>
+        <article class="plan">
+          <h3>Organisations</h3>
+          <p class="for">Gros volumes ou besoins particuliers</p>
+          <div class="price" style="font-size:32px">Sur demande</div>
+          <p class="terms">Cabinets, groupements, administrations : parlons de votre usage.</p>
+          <ul>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Quotas adaptés à votre volume de dossiers</li>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Aide à la prise en main de vos équipes</li>
+            <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Sources de veille à ajouter selon vos marchés</li>
+          </ul>
+          <a class="btn btn-ghost btn-lg" href="mailto:zsrtechnum@gmail.com?subject=Plico%20pour%20mon%20organisation">Nous écrire</a>
+        </article>
+      </div>
+      <p class="price-note">Les offres payantes seront annoncées à l'avance, avant la fin de la bêta. Rien ne vous sera facturé
+        sans votre accord, et vos données restent les vôtres : vous pouvez les exporter ou supprimer votre compte à tout moment.</p>
+    </div>
+  </section>
+
   <!-- Confiance -->
   <section class="block" id="confiance">
     <div class="wrap">
@@ -578,8 +697,23 @@
         </details>
         <details>
           <summary>Combien coûte Plico ?</summary>
-          <p>Pendant la bêta, l'accès est gratuit, dans la limite d'un quota d'utilisation quotidien. Les conditions
-            définitives vous seront annoncées avant la fin de la bêta.</p>
+          <p>Rien pendant la bêta : l'accès est gratuit, dans la limite de 40 questions ou analyses par jour (sans limite
+            avec votre propre clé d'IA). Les offres payantes seront annoncées à l'avance ; voir les <a href="#tarifs">tarifs</a>.</p>
+        </details>
+        <details>
+          <summary>Comment obtenir Plico ?</summary>
+          <p>Remplissez le formulaire <a href="#acces">Demander un accès</a>. Nous vous répondons par e-mail avec un lien
+            personnel d'inscription : vous choisissez votre mot de passe et vous pouvez importer votre premier dossier.</p>
+        </details>
+        <details>
+          <summary>Faut-il installer quelque chose ?</summary>
+          <p>Non. Plico s'utilise dans votre navigateur (Chrome, Edge, Firefox, Safari), sur ordinateur, tablette ou
+            téléphone. Vos dossiers vous suivent d'un appareil à l'autre.</p>
+        </details>
+        <details>
+          <summary>Que se passe-t-il à la fin de la bêta ?</summary>
+          <p>Vous serez prévenu à l'avance des offres proposées et vous choisirez librement de continuer. Vos projets
+            restent en place ; vous pouvez aussi tout exporter ou supprimer votre compte à tout moment.</p>
         </details>
       </div>
     </div>
@@ -598,7 +732,9 @@
           <li><div><b>Nous vous répondons par e-mail</b>, avec un lien personnel d'inscription.</div></li>
           <li><div><b>Vous créez votre compte</b> et importez votre premier dossier.</div></li>
         </ol>
-        <p class="has-code">Vous avez déjà reçu un code d'invitation ? <a href="/app#/inscription">Créer mon compte</a></p>
+        <p class="has-code" style="margin-top:22px">Il vous faut seulement une adresse e-mail et un navigateur : rien à installer,
+          aucune carte bancaire.</p>
+        <p class="has-code" style="margin-top:10px">Vous avez déjà reçu un code d'invitation ? <a href="/app#/inscription">Créer mon compte</a></p>
       </div>
 
       <div class="form-card">
@@ -649,7 +785,8 @@
       <h4>Produit</h4>
       <ul>
         <li><a href="#fonctionnalites">Fonctionnalités</a></li>
-        <li><a href="#methode">Comment ça marche</a></li>
+        <li><a href="#methode">Prise en main</a></li>
+        <li><a href="#tarifs">Tarifs</a></li>
         <li><a href="#questions">Questions fréquentes</a></li>
         <li><a href="/app">Se connecter</a></li>
       </ul>
