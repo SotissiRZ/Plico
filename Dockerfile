@@ -1,5 +1,5 @@
 # Image de production de Plico : l'application web, le worker ou la sauvegarde (même image, autre commande).
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 # - OCR des pages scannées : Tesseract avec la langue française ;
 # - fuseaux horaires (tzdata) : l'heure des rappels et de la veille suit la variable TZ ;
