@@ -51,6 +51,8 @@ class Settings:
     max_pages_total: int = 5000
     # Connexions à la base que chaque processus du serveur web garde ouvertes (au plus).
     db_pool_size: int = 20
+    # Appels simultanés à la clé d'IA de Plico, par processus (0 : sans limite) ; les suivants attendent.
+    llm_max_concurrent: int = 8
     # Clé de chiffrement des clés d'IA personnelles (python -m plico secret-key). Vide : désactivé.
     secret_key: str = ""
     # Fichiers : « local » (dossier data/pdfs) ou « s3 » (Cloudflare R2 ou tout stockage compatible S3).
@@ -136,6 +138,7 @@ def load_settings() -> Settings:
         daily_pages=int(_env("PLICO_DAILY_PAGES", default="300")),
         max_pages_total=int(_env("PLICO_MAX_PAGES_TOTAL", default="5000")),
         db_pool_size=int(_env("PLICO_DB_POOL_SIZE", default="20")),
+        llm_max_concurrent=int(_env("PLICO_LLM_MAX_CONCURRENT", default="8")),
         secret_key=_env("PLICO_SECRET_KEY"),
         storage_backend=_storage(),
         s3_endpoint_url=_env("S3_ENDPOINT_URL").rstrip("/"),

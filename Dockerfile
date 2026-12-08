@@ -23,7 +23,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY src ./src
 ENV PYTHONPATH=/app/src \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PLICO_WEB_WORKERS=2
 
 # Jamais en administrateur (root) : un utilisateur dédié, propriétaire des seuls fichiers de Plico
 # (data/pdfs en stockage local ; avec R2, rien n'est gardé sur le disque du conteneur).

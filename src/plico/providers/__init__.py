@@ -38,7 +38,7 @@ def make_generator(settings: Settings):
 
         client = OpenAICompatClient(provider, settings.llm_base_url, settings.llm_api_key)
         models = [OpenAICompatModel(client, name, settings.llm_context_tokens) for name in names]
-    return ModelChain(models)
+    return ModelChain(models, settings.llm_max_concurrent)
 
 
 def make_embedder(settings: Settings):

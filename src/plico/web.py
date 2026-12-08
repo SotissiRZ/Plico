@@ -1,5 +1,6 @@
 """Interface web : comptes, projets, documents, recherche, questions, agent et suivi."""
 import json
+import os
 import re
 import logging
 import mimetypes
@@ -253,6 +254,11 @@ def _send_quietly(settings: Settings, to: str, subject: str, body: str) -> None:
 
 def _ndjson(event: dict) -> str:
     return json.dumps(event, ensure_ascii=False, default=str) + "\n"
+
+
+def create_app_from_env() -> FastAPI:
+    """Point d'entrée de chaque processus quand le serveur en lance plusieurs (serve --workers N)."""
+    return create_app(trust_proxy=os.environ.get("PLICO_TRUST_PROXY") == "1")
 
 
 def create_app(

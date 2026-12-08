@@ -189,6 +189,8 @@ def run() -> None:
                        help="Sans worker intégré (en production, le worker tourne à part : plico worker)")
     serve.add_argument("--proxy", action="store_true",
                        help="Derrière un proxy HTTPS (Caddy) : adresse et protocole lus dans ses en-têtes")
+    serve.add_argument("--workers", type=int, default=int(os.environ.get("PLICO_WEB_WORKERS", "1")),
+                       help="Processus du serveur web (par défaut : la variable PLICO_WEB_WORKERS, sinon 1)")
     watch = commands.add_parser("veille", help="Collecte les avis en ligne et les trie (sinon : chaque matin)")
     watch.add_argument("--user", help="E-mail du compte à trier (par défaut : tous ceux qui ont activé la veille)")
     commands.add_parser("worker", help="Traitements en arrière-plan (import, fiche) et rappels par e-mail")
@@ -264,7 +266,14 @@ def run() -> None:
         try:
             # Les en-têtes du proxy sont lus par Plico (TrustedProxy), pas par uvicorn : uvicorn
             # retiendrait l'adresse la plus à gauche de X-Forwarded-For, que le visiteur choisit.
-            uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False)
+            if args.command == "serve" and args.workers > 1:
+                # Plusieurs processus : chacun construit sa propre application (create_app_from_env),
+                # avec sa réserve de connexions ; les freins sensibles sont partagés dans la base.
+                os.environ["PLICO_TRUST_PROXY"] = "1" if args.proxy else "0"
+                uvicorn.run("plico.web:create_app_from_env", factory=True, workers=args.workers,
+                            host=args.host, port=args.port, proxy_headers=False)
+            else:
+                uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False)
         finally:
             stop.set()
         return
