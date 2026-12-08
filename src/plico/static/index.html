@@ -154,7 +154,7 @@
   .offline[hidden] { display: none; }
   body.is-offline .app, body.is-offline .auth { top: 32px; }
   body.is-offline .app { height: calc(100vh - 32px); margin-top: 32px; }
-  body.is-offline .sidebar, body.is-offline main { height: calc(100vh - 32px); }
+  body.is-offline .sidebar, body.is-offline .content { height: calc(100vh - 32px); }
   /* Comptes sur téléphone : une carte par compte au lieu d'un tableau trop large. */
   @media (max-width: 760px) {
     table.admin.cards thead { display: none; }
@@ -173,7 +173,17 @@
   .project-item .count { font-size: 12px; color: var(--muted); white-space: nowrap; }
   .project-item .meta { font-size: 12px; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap;
                         align-items: center; margin-top: 3px; }
-  main { height: 100vh; overflow-y: auto; display: flex; flex-direction: column; min-width: 0; }
+  /* Zone de droite : la page (qui défile) puis le pied de page, toujours visible en bas. */
+  .content { height: 100vh; display: flex; flex-direction: column; min-width: 0; }
+  main { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; min-width: 0; }
+  .app-foot { flex: none; display: flex; align-items: center; gap: 6px 18px; flex-wrap: wrap; padding: 9px 28px;
+              border-top: 1px solid var(--line); background: var(--panel); font-size: 12.5px; color: var(--muted); }
+  .app-foot .copy { margin-right: auto; white-space: nowrap; }
+  .app-foot .beta { font-size: 11px; font-weight: 600; color: var(--accent); background: var(--accent-soft);
+                    border-radius: 999px; padding: 1px 8px; margin-left: 6px; }
+  .app-foot nav { display: flex; gap: 4px 16px; flex-wrap: wrap; }
+  .app-foot a { color: var(--muted); text-decoration: none; }
+  .app-foot a:hover { color: var(--accent); text-decoration: underline; }
   .page { padding: 24px 28px; }
   .col { width: 100%; max-width: 880px; margin: 0 auto; }
   .col.wide { max-width: 1000px; }
@@ -409,7 +419,10 @@
     body.drawer-open .sidebar { transform: none; box-shadow: 0 0 40px rgba(0,0,0,.2); }
     body.drawer-open .backdrop { display: block; position: fixed; inset: 0; z-index: 40;
                                  background: rgba(20, 30, 60, .35); }
-    main { height: 100dvh; }
+    .content { height: 100dvh; }
+    .app-foot { padding: 7px 14px; font-size: 12px; flex-wrap: nowrap; gap: 12px; }
+    .app-foot nav { gap: 12px; flex-wrap: nowrap; }
+    .app-foot .beta, .app-foot .site-link { display: none; }
     .menu-btn { display: inline-flex; }
     .narrow-only { display: inline; }
     .wide-only, .opt-col { display: none; }
@@ -625,7 +638,18 @@
       <div class="account-box" id="account-box"></div>
     </div>
   </aside>
-  <main id="main"></main>
+  <div class="content">
+    <main id="main"></main>
+    <footer class="app-foot">
+      <span class="copy">© <span id="foot-year">2026</span> Plico <span class="beta">Bêta</span></span>
+      <nav aria-label="Informations">
+        <a href="/legal/conditions" target="_blank" rel="noopener">Conditions<span class="wide-only"> d'utilisation</span></a>
+        <a href="/legal/confidentialite" target="_blank" rel="noopener">Confidentialité</a>
+        <a href="mailto:zsrtechnum@gmail.com">Contact</a>
+        <a href="/" class="site-link">Site de Plico</a>
+      </nav>
+    </footer>
+  </div>
 </div>
 
 <dialog id="project-dialog">

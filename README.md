@@ -18,7 +18,7 @@
 - Embeddings stockés dans PostgreSQL/pgvector
 - Recherche hybride : vecteurs + plein texte français, fusionnés par Reciprocal Rank Fusion
 - Vérification automatique des chiffres et dates de chaque réponse dans la source citée
-- Interface web : **tableau de bord** (projets en cours, échéances sous 7 jours et dates dépassées, propositions à valider, meilleurs avis de la veille), barre latérale avec icônes, projets clos rangés à part, création et suivi, documents par projet, questions, sources cliquables. Toute l'application vouvoie l'utilisateur, comme le site public, et l'IA a pour consigne de le vouvoyer aussi
+- Interface web : **tableau de bord** (projets en cours, échéances sous 7 jours et dates dépassées, propositions à valider, meilleurs avis de la veille), barre latérale avec icônes, projets clos rangés à part, pied de page sur chaque écran (conditions, confidentialité, contact, site), création et suivi, documents par projet, questions, sources cliquables. Toute l'application vouvoie l'utilisateur, comme le site public, et l'IA a pour consigne de le vouvoyer aussi
 - Réponse rédigée par le modèle à partir des seuls passages retrouvés, avec citations [n] vers fichier et page
 - Marchés publics et privés : appels d'offres, consultations, demandes de prix ou de devis ; le type de marché est choisi ou détecté dans les documents
 - Fiche de synthèse automatique : date limite, montants, lots ou prestations, pièces à fournir, critères, conditions de paiement, garanties, contact, points d'attention ; chaque champ cité et vérifié, et la date limite, la référence et le maître d'ouvrage complètent le projet

@@ -116,6 +116,7 @@ const updateOnline = () => {
 window.addEventListener("online", () => { updateOnline(); showNotice("Connexion rétablie."); });
 window.addEventListener("offline", updateOnline);
 updateOnline();
+$("#foot-year").textContent = new Date().getFullYear();
 
 // Traitement long (import, fiche) : le serveur répond tout de suite par une tâche, faite en
 // arrière-plan ; on la suit jusqu'au bout. `onWait` reçoit la tâche à chaque nouvelle.
@@ -2056,9 +2057,7 @@ function renderAccountBox() {
         <span class="avatar" aria-hidden="true">${esc(initials)}</span>
         <span class="who"><b>${esc(me.email)}</b><small>${me.is_admin ? "Administrateur · " : ""}Mon compte</small></span></button>
       <button type="button" class="icon-btn" id="logout" title="Se déconnecter" aria-label="Se déconnecter">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/></svg></button></div>
-    <div class="legal-links"><a href="/legal/conditions" target="_blank" rel="noopener">Conditions</a>
-      <a href="/legal/confidentialite" target="_blank" rel="noopener">Confidentialité</a></div>` : "";
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/></svg></button></div>` : "";
   $("#nav-admin").hidden = !me?.is_admin;
   $("#open-account")?.addEventListener("click", openAccount);
   $("#logout")?.addEventListener("click", async () => {
