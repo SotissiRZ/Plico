@@ -28,7 +28,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from plico import accounts, actions, alerts, dossier, veille
+from plico import accounts, actions, alerts, dossier, monitoring, veille
 from plico import db as store
 from plico.config import Settings
 from plico.errors import AppError, ServiceUnavailable, explain
@@ -123,6 +123,7 @@ class Worker:
         self.fetcher_factory, self.sources_factory = fetcher_factory, sources_factory
         self.last_reminder_check = self.last_veille_check = self.last_alerts_check = 0.0
         self.last_housekeeping = 0.0
+        self.heartbeat = monitoring.Heartbeat()  # l'administrateur voit si le worker tourne
 
     # --- Les traitements -------------------------------------------------------------
 
@@ -286,6 +287,7 @@ class Worker:
             try:
                 with store.connect(self.settings.database_url) as connection:
                     while not stop.is_set():
+                        self.heartbeat.beat(connection)
                         if not self.run_once(connection):
                             self.check_veille(connection)
                             self.check_alerts(connection)

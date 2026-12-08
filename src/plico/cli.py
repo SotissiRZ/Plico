@@ -248,8 +248,11 @@ def run() -> None:
         import threading
 
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
+        from plico.monitoring import init_sentry
         from plico.web import create_app
 
+        if init_sentry(load_settings(), "worker" if args.command == "worker" else "web"):
+            print("Suivi des erreurs : Sentry activé (SENTRY_DSN).")
         app = create_app(trust_proxy=getattr(args, "proxy", False))
         stop = threading.Event()
         if args.command == "worker":

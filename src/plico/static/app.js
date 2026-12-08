@@ -2191,15 +2191,49 @@ $("#account-delete").addEventListener("click", async () => {
 // --- Administration : comptes, invitations, journal de sécurité (administrateurs seulement) -------
 const shortDateTime = (iso) => iso ? new Date(iso).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"}) : "-";
 
+// État du service : file des tâches, worker, base, sources de veille (voir plico/monitoring.py).
+function renderServiceStatus(status) {
+  if (!status) return `<section class="panel"><h2>État du service</h2>
+    <p class="err" style="margin:0">Impossible de lire l'état du service : la base répond-elle ?</p></section>`;
+  const tile = (label, value, note, cls = "") => `<div class="kpi ${cls}"><span class="k-label">${label}</span>
+      <span class="k-value">${value}</span><span class="k-note">${note}</span></div>`;
+  const ago = (minutes) => minutes == null ? "jamais" : minutes < 1 ? "à l'instant" : `il y a ${minutes} min`;
+  const {jobs, database, pool} = status;
+  const failures = status.recent_failures.map((f) => `<li><span class="item-label">${esc(f.kind)}
+      <span class="muted"> · ${esc(shortDateTime(f.finished_at))}</span></span><span class="muted">${esc(f.error || "")}</span></li>`).join("");
+  const sources = status.sources.map((s) => `<li><span class="item-label">${esc(s.label)}
+      <span class="muted"> · dernier passage ${esc(shortDateTime(s.last_run_at))}</span></span>
+      ${s.last_error ? `<span class="err">${esc(s.last_error)}</span>` : `<span class="ok">✓ ${s.last_items ?? 0} nouveau(x)</span>`}</li>`).join("");
+  return `<section class="panel">
+    <h2>État du service ${status.ok ? `<span class="badge" style="color:var(--ok)">tout va bien</span>`
+      : `<span class="badge off">${status.warnings.length} point(s) à surveiller</span>`}</h2>
+    ${status.warnings.length ? `<ul class="status-warnings">${status.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
+    <div class="kpis">
+      ${tile("Worker", ago(status.worker_silent_minutes), "dernier signe de vie", status.worker_silent_minutes == null || status.worker_silent_minutes >= 5 ? "alert" : "")}
+      ${tile("Tâches en attente", jobs.queued, status.oldest_wait_minutes != null ? `la plus ancienne : ${status.oldest_wait_minutes} min`
+        : `${jobs.running} en cours`, status.oldest_wait_minutes >= 5 ? "alert" : "")}
+      ${tile("Tâches sur 24 h", jobs.done_24h, `${jobs.failed_24h} en échec`, jobs.failed_24h ? "alert" : "")}
+      ${tile("Base de données", `${Math.round(database.size / 1048576)} Mo`, `${database.connections} connexions sur ${database.max_connections}`)}
+    </div>
+    <p class="muted" style="font-size:12.5px;margin:0">Réserve de connexions de ce processus : ${pool.size - pool.available} prêtée(s)
+      sur ${pool.size} ouverte(s), ${pool.max} au plus${pool.waiting ? `, <b>${pool.waiting} requête(s) en attente</b>` : ""}.
+      Suivi des erreurs : ${status.error_tracking ? "Sentry activé" : "Sentry non configuré (variable SENTRY_DSN)"}.</p>
+    ${failures ? `<details style="margin-top:10px"><summary class="muted" style="font-size:13px">Derniers échecs</summary>
+      <ul class="task-list">${failures}</ul></details>` : ""}
+    ${sources ? `<details style="margin-top:6px"><summary class="muted" style="font-size:13px">Sources de la veille</summary>
+      <ul class="task-list">${sources}</ul></details>` : ""}
+  </section>`;
+}
+
 async function renderAdmin() {
   state.project = null;
   if (!state.me?.is_admin) return showPageError("Cette page est réservée aux administrateurs.");
   showPageLoading();
-  let users, invitations, audit, requests;
+  let users, invitations, audit, requests, status;
   try {
-    [users, invitations, audit, requests] = await Promise.all([
+    [users, invitations, audit, requests, status] = await Promise.all([
       api("/api/admin/users"), api("/api/admin/invitations"), api("/api/admin/audit"),
-      api("/api/admin/access-requests")]);
+      api("/api/admin/access-requests"), api("/api/admin/status").catch(() => null)]);
   } catch (error) { return showPageError(error.message); }
   if (location.hash !== "#/admin") return;
   const userRow = (u) => `<tr class="${u.disabled_at ? "disabled" : ""}">
@@ -2243,7 +2277,8 @@ async function renderAdmin() {
   $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col wide">
     ${pageHead("Administration", `${users.length} compte(s), dont ${active} actif(s). Vous voyez l'activité des comptes,
       jamais le contenu de leurs projets.`)}
-    <section class="panel">
+    ${renderServiceStatus(status)}
+    <section class="panel section-gap">
       <h2>Demandes d'accès${pending.length ? ` <span class="badge admin">${pending.length} à traiter</span>` : ""}</h2>
       <p class="muted" style="margin:0 0 10px;font-size:13px">Envoyées depuis la page d'accueil. « Inviter » crée un code et
         ${requests.email_enabled ? "envoie à la personne un lien d'inscription par e-mail"

@@ -541,7 +541,7 @@ def get_notice(connection: psycopg.Connection, notice_id: int) -> dict | None:
 def source_status(connection: psycopg.Connection) -> list[dict]:
     with connection.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute("SELECT source, cursor, last_run_at, last_items, last_error FROM source_state "
-                              "WHERE source <> '_veille' ORDER BY source").fetchall()
+                              "WHERE left(source, 1) <> '_' ORDER BY source").fetchall()  # _veille, _worker : internes
     return [{**row, "label": SOURCES.get(row["source"], row["source"])} for row in rows]
 
 

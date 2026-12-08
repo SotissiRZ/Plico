@@ -53,6 +53,9 @@ class Settings:
     db_pool_size: int = 20
     # Appels simultanés à la clé d'IA de Plico, par processus (0 : sans limite) ; les suivants attendent.
     llm_max_concurrent: int = 8
+    # Suivi des erreurs (Sentry), facultatif : sans adresse SENTRY_DSN, rien n'est envoyé nulle part.
+    sentry_dsn: str = ""
+    sentry_environment: str = "production"
     # Clé de chiffrement des clés d'IA personnelles (python -m plico secret-key). Vide : désactivé.
     secret_key: str = ""
     # Fichiers : « local » (dossier data/pdfs) ou « s3 » (Cloudflare R2 ou tout stockage compatible S3).
@@ -139,6 +142,8 @@ def load_settings() -> Settings:
         max_pages_total=int(_env("PLICO_MAX_PAGES_TOTAL", default="5000")),
         db_pool_size=int(_env("PLICO_DB_POOL_SIZE", default="20")),
         llm_max_concurrent=int(_env("PLICO_LLM_MAX_CONCURRENT", default="8")),
+        sentry_dsn=_env("SENTRY_DSN"),
+        sentry_environment=_env("SENTRY_ENVIRONMENT", default="production"),
         secret_key=_env("PLICO_SECRET_KEY"),
         storage_backend=_storage(),
         s3_endpoint_url=_env("S3_ENDPOINT_URL").rstrip("/"),

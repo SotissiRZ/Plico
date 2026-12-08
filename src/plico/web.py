@@ -4,6 +4,7 @@ import os
 import re
 import logging
 import mimetypes
+import time
 import urllib.parse
 import uuid
 from collections.abc import Iterator
@@ -20,7 +21,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from plico import access, accounts, actions, alerts, dossier, jobs, veille
+from plico import access, accounts, actions, alerts, dossier, jobs, monitoring, veille
 from plico import db as store
 from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import Generator
@@ -256,8 +257,17 @@ def _ndjson(event: dict) -> str:
     return json.dumps(event, ensure_ascii=False, default=str) + "\n"
 
 
+def _route(request: Request) -> str:
+    """Le modèle de la route (« /api/projects/{project_id} »), sinon « autre » (adresse inconnue)."""
+    route = request.scope.get("route")
+    return getattr(route, "path", "autre")
+
+
 def create_app_from_env() -> FastAPI:
     """Point d'entrée de chaque processus quand le serveur en lance plusieurs (serve --workers N)."""
+    # Chaque processus repart de zéro : journal et suivi des erreurs sont à configurer à nouveau.
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
+    monitoring.init_sentry(load_settings(), "web")
     return create_app(trust_proxy=os.environ.get("PLICO_TRUST_PROXY") == "1")
 
 
@@ -482,6 +492,19 @@ def create_app(
             except AppError as error:
                 return JSONResponse({"detail": str(error)}, 429)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def request_log(request: Request, call_next):
+        """Requêtes lentes ou en erreur : une ligne dans le journal, avec la route et non l'adresse
+        exacte (qui peut contenir un code d'invitation ou un identifiant)."""
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            monitoring.log_request(request.method, _route(request), 500, time.perf_counter() - started)
+            raise
+        monitoring.log_request(request.method, _route(request), response.status_code, time.perf_counter() - started)
+        return response
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -726,6 +749,10 @@ def create_app(
             raise AppError("Trop de liens demandés pour ce compte dans l'heure : réessayez plus tard.", 429)
         accounts.audit(connection, "lien_reinitialisation", user_id, admin["id"], "créé par l'administrateur", client_ip(request))
         return {"link": f"{settings.public_url}/#/reset/{found[1]}", "valid_hours": accounts.RESET_HOURS}
+
+    @app.get("/api/admin/status")
+    def admin_status(_admin=Depends(admin_user), connection=Depends(db)) -> dict:
+        return monitoring.service_status(connection, settings)
 
     @app.get("/api/admin/audit")
     def admin_audit(_admin=Depends(admin_user), connection=Depends(db)) -> dict:
