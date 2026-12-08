@@ -308,9 +308,10 @@
 
   /* Qui est derrière Plico */
   .founder { display: grid; grid-template-columns: 300px 1fr; gap: 56px; align-items: center; max-width: 1000px; margin-inline: auto; }
-  .portrait { aspect-ratio: 1; border-radius: 28px; background: linear-gradient(150deg, #2f6bff 0, #1a3fae 70%);
+  .portrait { aspect-ratio: 1; border-radius: 28px; background: linear-gradient(150deg, #eef3ff 0, #dce6ff 100%);
               display: grid; place-items: center; color: #fff; font-size: 92px; font-weight: 800; letter-spacing: -.04em;
-              position: relative; box-shadow: 0 30px 60px -30px rgba(26, 63, 174, .6); }
+              position: relative; box-shadow: 0 30px 60px -30px rgba(26, 63, 174, .45); }
+  .portrait img { width: 50%; height: auto; }
   .portrait::after { content: ""; position: absolute; right: -14px; bottom: -14px; width: 74px; height: 74px; border-radius: 22px;
                      background: var(--amber); z-index: -1; }
   .founder .portrait-wrap { position: relative; z-index: 0; }
@@ -688,7 +689,7 @@
             <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Aide à la prise en main de vos équipes</li>
             <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Sources de veille à ajouter selon vos marchés</li>
           </ul>
-          <a class="btn btn-ghost btn-lg" href="mailto:zsrtechnum@gmail.com?subject=Plico%20pour%20mon%20organisation">Écrire à Roland</a>
+          <a class="btn btn-ghost btn-lg" href="mailto:zsrtechnum@gmail.com?subject=Plico%20pour%20mon%20organisation">Prendre contact</a>
         </article>
       </div>
       <p class="price-note">Les offres payantes seront annoncées à l'avance, avant la fin de la bêta. Rien ne vous sera facturé
@@ -791,10 +792,10 @@
   <!-- Qui est derrière Plico -->
   <section class="block" id="fondateur">
     <div class="wrap founder">
-      <div class="portrait-wrap"><div class="portrait" role="img" aria-label="Sotissi Roland ZONGO">RZ</div></div>
+      <div class="portrait-wrap"><div class="portrait"><img src="/assets/logo.svg" alt="Plico" width="150" height="150"></div></div>
       <div class="letter">
         <div class="kicker">Qui est derrière Plico</div>
-        <p class="hello" style="margin-top:10px">Bonjour, je suis Roland.</p>
+        <p class="hello" style="margin-top:10px">Un mot du fondateur</p>
         <p>J'ai créé Plico à Béni Mellal, au Maroc, pour les entreprises et les acheteurs qui travaillent avec les appels
           d'offres. Une offre est trop souvent écartée pour un détail : une attestation périmée, une caution mal lue, une
           date manquée. Pas faute de savoir-faire, faute de temps pour tout relire avant le dépôt.</p>
@@ -803,8 +804,8 @@
         <p>Pendant la bêta, je lis moi-même chaque demande d'accès et chaque retour. Une fonction vous manque, quelque
           chose ne marche pas comme prévu ? Écrivez-moi : c'est comme ça que Plico avance.</p>
         <div class="signature">
-          <div><b>Sotissi Roland ZONGO</b><span>Fondateur de Plico · Béni Mellal, Maroc</span></div>
-          <a class="btn btn-ghost" href="mailto:zsrtechnum@gmail.com">Écrire à Roland</a>
+          <div><b>Le fondateur de Plico</b><span>Béni Mellal, Maroc</span></div>
+          <a class="btn btn-ghost" href="mailto:zsrtechnum@gmail.com">Écrire au fondateur</a>
         </div>
       </div>
     </div>
