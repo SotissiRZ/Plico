@@ -1,8 +1,8 @@
 """Stockage PostgreSQL : projets, documents, morceaux (vecteurs pgvector + plein texte)."""
 import hashlib
 import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 
 import psycopg
@@ -72,6 +72,21 @@ def pool(database_url: str, max_size: int = 20) -> ConnectionPool:
                 timeout=POOL_WAIT_SECONDS, max_idle=300, name="plico")
             existing.open(wait=False)
         return existing
+
+
+Borrow = Callable[[], AbstractContextManager[psycopg.Connection]]
+
+
+def borrower(source: "psycopg.Connection | Borrow") -> Borrow:
+    """Une connexion, ou une fonction qui en prête une : toujours une fonction qui en prête une.
+
+    Les traitements qui attendent l'IA (agent, question) empruntent la connexion le temps d'une
+    lecture ou d'une écriture, et la rendent pendant que le modèle réfléchit (plusieurs secondes) :
+    sinon quelques dizaines de conversations simultanées occupent toute la réserve du serveur, et
+    les autres pages attendent. Une connexion simple (tests, ligne de commande) sert telle quelle."""
+    if isinstance(source, psycopg.Connection):
+        return lambda: nullcontext(source)
+    return source
 
 
 @contextmanager

@@ -435,10 +435,44 @@ Ne sont **pas** collectés directement : le portail marocain des marchés public
 - **Marquer comme déposé** : l'utilisateur déclare son dépôt, le projet passe en « Soumis ». Plico ne dépose jamais lui-même : signature, cachet, originaux et mode de dépôt restent de sa responsabilité.
 - L'agent voit l'état du dossier (outil `consulter_suivi`) : « qu'est-ce qui manque à mon dossier ? ».
 
+## Test de charge
+
+Pour savoir combien de personnes Plico sert en même temps, et surtout ce qui casse en premier :
+
+```bash
+# une base DÉDIÉE (la commande refuse une base qui contient de vrais comptes)
+docker run -d --rm --name plico-charge-db --tmpfs /var/lib/postgresql/data -p 5435:5432 \
+  -e POSTGRES_USER=ao -e POSTGRES_PASSWORD=ao -e POSTGRES_DB=ao_charge pgvector/pgvector:pg16
+python -m plico load-test --database-url postgresql://ao:ao@localhost:5435/ao_charge --users 80 --duration 60
+```
+
+La commande lance un faux fournisseur d'IA (il répond en 8 s en moyenne, comme un vrai modèle, et ne coûte rien), puis le vrai serveur avec ses 2 processus, branché dessus. Elle crée ensuite des comptes de test et fait agir chaque utilisateur simulé comme une personne pressée : tableau de bord, ouverture d'un projet, question à l'agent (20 % des actions), avec moins de 2 s entre deux clics. Chacun a sa propre adresse IP, comme en vrai, sinon les freins par adresse les arrêteraient tous ensemble. Le rapport donne, par action, la médiane, le 95e centile, le maximum et les échecs par cause ; les comptes de test sont effacés à la fin. Options : `--users`, `--duration`, `--ramp` (arrivée étalée), `--workers`, `--agent-share`, `--ai-delay`.
+
+Elle ne vise jamais le site en ligne : elle paierait l'IA, et tous les utilisateurs simulés viendraient de la même adresse.
+
+**Ce que le premier test a trouvé** (80 utilisateurs, 60 s, sur un portable) :
+
+| | Avant | Après |
+|---|---|---|
+| Requêtes servies | 1 301 | 2 883 |
+| Échecs | 15,8 % (« Plico est très sollicité ») | 0 % |
+| Ouverture d'un projet, 95e centile | 26 s | 1,2 s |
+| Connexion, 95e centile | 22 s | 1,8 s |
+
+Trois causes, corrigées une à une, chaque fois vérifiées par un nouveau test :
+
+1. **Interblocage entre la réserve de connexions et les fils du serveur.** Le code synchrone de FastAPI tourne dans 40 fils par processus. Les requêtes qui attendaient une connexion occupaient ces fils ; celles qui en avaient une n'avaient plus de fil pour s'exécuter ; tout se figeait jusqu'au délai de 10 s. Remède : au plus autant de requêtes dans la dépendance `db` que de connexions dans la réserve (`max_concurrency`), les suivantes attendent sans occuper de fil.
+2. **L'agent gardait deux connexions pendant toute la conversation** : celle de la requête (rendue seulement après la fin du flux) et la sienne, alors qu'il passe l'essentiel de son temps à attendre le modèle. Désormais la connexion de chaque requête est rendue dès la fin de sa fonction (`scope="function"`), et l'agent emprunte une connexion le temps d'un outil (recherche, lecture de page…), puis la rend. Même chose pour la question simple (`/ask`).
+3. **Les conversations avec l'IA occupaient les fils des pages.** Elles ont maintenant leurs propres fils (48 par processus) ; celles en trop attendent leur tour sans rien bloquer d'autre.
+
+À 150 utilisateurs simulés : 0,1 % d'échecs (coupures réseau côté client), pages au 95e centile en 2,6 s. La limite suivante est l'IA : 16 appels simultanés (2 processus × `PLICO_LLM_MAX_CONCURRENT`), soit environ 2 réponses par seconde avec un modèle qui répond en 8 s ; au-delà, les questions attendent leur tour, puis, après 60 s, reçoivent un message clair. En vrai, ce plafond dépend surtout du quota de votre fournisseur d'IA. Ces utilisateurs simulés cliquent toutes les 1 à 2 s : une vraie personne lit, réfléchit, tape ; 150 utilisateurs simulés représentent donc bien plus de 150 personnes réelles.
+
+L'outil a aussi corrigé ses propres erreurs de mesure : chaque client HTTP rechargeait les certificats racines (une demi-seconde de calcul qui gelait tous les autres), et, sous Windows, arrêter le serveur laissait ses processus enfants tourner, jusqu'à saturer PostgreSQL. Même défaut, en plus doux, dans l'image Docker : `sh -c` ne transmettait pas le signal d'arrêt au serveur, coupé net à chaque redéploiement ; un `exec` le laisse finir ses requêtes.
+
 ## Production : choix techniques
 
 - **Freins anti-abus partagés** (`plico/accounts.py`, table `rate_limits`) : connexion, inscription, mot de passe oublié, réinitialisation, demandes d'accès et échecs de connexion par e-mail sont comptés dans PostgreSQL, en tranches de temps (fenêtre glissante à 1/15 près). Tous les processus du serveur partagent donc les mêmes compteurs, et un redémarrage ne les remet pas à zéro. Les adresses IP et les e-mails n'y sont gardés que sous forme d'empreinte (sha256), et les compteurs expirés sont effacés chaque nuit. Seul le frein général (1 500 requêtes par 5 minutes et par adresse) reste en mémoire, pour ne pas écrire en base à chaque clic.
-- **Réserve de connexions** (`plico/db.py`, `psycopg_pool`) : le serveur web garde jusqu'à `PLICO_DB_POOL_SIZE` connexions ouvertes et les prête à chaque requête, au lieu d'en ouvrir une (plusieurs allers-retours, chiffrement TLS) à chaque clic ; chaque connexion est vérifiée avant d'être prêtée, pour survivre à un redémarrage de la base. Si aucune ne se libère en 10 s, la réponse distingue l'affluence (« Plico est très sollicité ») d'une base arrêtée. La suite de tests est passée de 4 min 30 à 1 min 55. La ligne de commande et le worker gardent des connexions directes.
+- **Réserve de connexions** (`plico/db.py`, `psycopg_pool`) : le serveur web garde jusqu'à `PLICO_DB_POOL_SIZE` connexions ouvertes et les prête à chaque requête, au lieu d'en ouvrir une (plusieurs allers-retours, chiffrement TLS) à chaque clic ; chaque connexion est vérifiée avant d'être prêtée, pour survivre à un redémarrage de la base. Si aucune ne se libère en 10 s, la réponse distingue l'affluence (« Plico est très sollicité ») d'une base arrêtée. La suite de tests est passée de 4 min 30 à 1 min 55. La ligne de commande et le worker gardent des connexions directes. Au plus `PLICO_DB_POOL_SIZE` requêtes à la fois dans la dépendance `db` (les suivantes attendent sans occuper de fil), connexion rendue dès la fin de la fonction de la route, et l'agent n'emprunte la sienne que le temps d'un outil : voir « Test de charge ».
 - **Plusieurs processus et file d'attente vers l'IA** (`plico/cli.py`, `plico/providers/chain.py`) : `plico serve --workers N` (ou `PLICO_WEB_WORKERS`) lance N processus du serveur web, chacun avec sa propre réserve de connexions ; un processus occupé par une requête lente ne bloque plus les autres. Les appels au modèle d'IA passent par un sémaphore : au plus `PLICO_LLM_MAX_CONCURRENT` à la fois par processus, les suivants attendent leur tour plutôt que de déclencher une rafale de refus « quota dépassé » chez le fournisseur ; après 60 s d'attente, un message clair (« Plico est très sollicité ») remplace l'erreur brute.
 - **Surveillance** (`plico/monitoring.py`) : trois niveaux. 1) Le journal : une ligne par requête lente (plus de 3 s) ou en erreur serveur, avec le modèle de la route (`/api/projects/{project_id}`) et non l'adresse exacte, qui peut contenir un code. 2) La page « Administration > État du service » : le worker écrit son signe de vie dans la base chaque minute ; la page signale un worker silencieux depuis 5 min, une tâche en attente depuis 5 min, les échecs des 24 dernières heures, une base proche de sa limite de connexions et les erreurs des sources de veille. 3) Sentry, si `SENTRY_DSN` est renseignée : exceptions et lignes ERROR du journal (serveur web et worker). Rien de personnel n'y part : ni en-têtes, ni cookies, ni corps ou paramètres de requête, ni variables locales (une clé d'IA pourrait s'y trouver), et toute adresse e-mail est remplacée par `[e-mail]` avant l'envoi.
 - **Intégration continue** (`.github/`) : tests sur base réelle, `pip-audit`, syntaxe JavaScript et règle des tirets à chaque envoi ; Dependabot pour les mises à jour. Le contrôle des tirets désigne les caractères par leur code (`\x{2013}`, `\x{2014}`), pour ne pas se signaler lui-même.

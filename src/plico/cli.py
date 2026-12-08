@@ -197,6 +197,15 @@ def run() -> None:
     commands.add_parser("secret-key", help="Génère une clé PLICO_SECRET_KEY (chiffrement des clés d'IA)")
     commands.add_parser("backup", help="Sauvegarde la base (pg_dump) dans le stockage des sauvegardes (R2 ou backups/)")
     commands.add_parser("check-storage", help="Vérifie le stockage des fichiers et l'envoi d'e-mails configurés")
+    charge = commands.add_parser("load-test", help="Test de charge : utilisateurs simulés sur un serveur lancé pour l'occasion")
+    charge.add_argument("--database-url", default=os.environ.get("LOADTEST_DATABASE_URL"),
+                        help="Base DÉDIÉE au test (refusée si elle contient de vrais comptes)")
+    charge.add_argument("--users", type=int, default=50, help="Utilisateurs simulés (par défaut 50)")
+    charge.add_argument("--duration", type=float, default=60, help="Durée en secondes, après l'arrivée de tous (60)")
+    charge.add_argument("--ramp", type=float, default=15, help="Arrivée des utilisateurs étalée sur ce temps (15 s)")
+    charge.add_argument("--workers", type=int, default=2, help="Processus du serveur testé (2, comme l'image Docker)")
+    charge.add_argument("--agent-share", type=float, default=0.2, help="Part des actions qui sont des questions à l'agent (0.2)")
+    charge.add_argument("--ai-delay", type=float, default=8, help="Temps de réponse moyen du faux modèle d'IA (8 s)")
     args = parser.parse_args()
 
     if args.command == "secret-key":
@@ -215,6 +224,14 @@ def run() -> None:
         return
     if args.command == "check-storage":
         check_storage(load_settings())
+        return
+    if args.command == "load-test":
+        from plico.loadtest import run as load_test
+
+        if not args.database_url:
+            raise AppError("Indiquez une base dédiée au test : --database-url ou LOADTEST_DATABASE_URL.")
+        print(load_test(args.database_url, args.users, args.duration, args.ramp, args.workers,
+                        args.agent_share, args.ai_delay))
         return
     if args.command == "veille":
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s - %(message)s")

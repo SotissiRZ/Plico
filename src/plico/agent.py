@@ -295,16 +295,19 @@ class ProjectToolbox:
 
     tools = TOOLS
 
-    def __init__(self, connection: psycopg.Connection, project_id: int, embedder: Embedder,
+    def __init__(self, connection: "psycopg.Connection | store.Borrow", project_id: int, embedder: Embedder,
                  document_id: int | None = None, search_limit: int = SEARCH_LIMIT):
-        self.connection = connection
+        # Une connexion, ou une fonction qui en prête une (serveur web) : elle n'est alors empruntée
+        # que le temps d'un outil, et rendue pendant que le modèle réfléchit.
+        self.borrow = store.borrower(connection)
         self.project_id = project_id
         self.embedder = embedder
         self.document_id = document_id  # filtre choisi par l'utilisateur dans l'interface
         self.search_limit = search_limit
-        self.documents = store.list_documents(connection, project_id)
-        self.project = store.get_project(connection, project_id) or {}
-        self.profile = actions.get_profile(connection, self.project.get("owner_id"))  # « Mon entreprise »
+        with self.borrow() as connection:
+            self.documents = store.list_documents(connection, project_id)
+            self.project = store.get_project(connection, project_id) or {}
+            self.profile = actions.get_profile(connection, self.project.get("owner_id"))  # « Mon entreprise »
         self.proposals: list[dict] = []  # propositions créées pendant cette réponse
         if self.project.get("role") not in GO_NO_GO_ROLES:
             self.tools = [tool for tool in TOOLS if tool.name != "proposer_go_no_go"]
@@ -356,7 +359,11 @@ class ProjectToolbox:
         except TypeError:
             return Outcome(f"Arguments invalides pour {call.name} : {json.dumps(call.arguments, ensure_ascii=False)}",
                            "arguments invalides", True)
-        return handler(pool, **call.arguments)
+        with self.borrow() as self.connection:
+            try:
+                return handler(pool, **call.arguments)
+            finally:
+                self.connection = None  # rendue : plus utilisable jusqu'au prochain outil
 
     def _document(self, name: str | None) -> dict | None:
         if not name:

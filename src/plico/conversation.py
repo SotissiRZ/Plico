@@ -16,6 +16,7 @@ import re
 import psycopg
 
 from plico.answer import CITATION_RE, Answer, Generator, answer_question
+from plico.db import Borrow
 from plico.embeddings import Embedder
 from plico.errors import ServiceUnavailable
 
@@ -78,7 +79,7 @@ def condense_question(question: str, history: list[tuple[str, str]], generator: 
 
 
 def answer_in_conversation(
-    connection: psycopg.Connection,
+    connection: "psycopg.Connection | Borrow",
     question: str,
     history: list[tuple[str, str]],
     embedder: Embedder,

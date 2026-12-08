@@ -38,5 +38,6 @@ HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8000') + '/healthz', timeout=4)"
 
 # Application web derrière un proxy HTTPS (Caddy, ou celui de Railway) ; le worker est un autre
-# conteneur. Le port vient de la variable PORT (fournie par Railway), sinon 8000.
-CMD ["sh", "-c", "python -m plico init-db && python -m plico serve --host 0.0.0.0 --no-worker --proxy"]
+# conteneur. Le port vient de la variable PORT (fournie par Railway), sinon 8000. « exec » : le serveur
+# remplace le shell et reçoit lui-même le signal d'arrêt, pour finir proprement les requêtes en cours.
+CMD ["sh", "-c", "python -m plico init-db && exec python -m plico serve --host 0.0.0.0 --no-worker --proxy"]

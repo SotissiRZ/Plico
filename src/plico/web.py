@@ -4,6 +4,7 @@ import os
 import re
 import logging
 import mimetypes
+import threading
 import time
 import urllib.parse
 import uuid
@@ -14,6 +15,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
+import anyio
+import anyio.to_thread
 import psycopg
 from fastapi import BackgroundTasks, Depends, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -257,6 +260,9 @@ def _ndjson(event: dict) -> str:
     return json.dumps(event, ensure_ascii=False, default=str) + "\n"
 
 
+AI_THREADS = 48  # conversations avec l'IA traitées en même temps par processus (les autres attendent)
+
+
 def _route(request: Request) -> str:
     """Le modèle de la route (« /api/projects/{project_id} »), sinon « autre » (adresse inconnue)."""
     route = request.scope.get("route")
@@ -304,35 +310,64 @@ def create_app(
     models: dict[str, object] = {"embedder": embedder, "generator": generator}
 
     def db() -> Iterator[psycopg.Connection]:
-        # Connexion prêtée par la réserve du processus, rendue à la fin de la requête
-        # (validée si tout s'est bien passé, annulée sinon).
+        # Connexion prêtée par la réserve du processus, validée si tout s'est bien passé (annulée
+        # sinon) et rendue dès la fin de la fonction de la route, AVANT l'envoi de la réponse :
+        # une réponse en flux (l'agent) ne la garde donc pas pendant toute la conversation.
         with store.pooled(settings.database_url, settings.db_pool_size) as connection:
             yield connection
 
+    # Au plus autant de requêtes dans `db` que de connexions dans la réserve : les suivantes attendent
+    # leur tour SANS occuper de fil. Sinon, interblocage constaté au test de charge : les requêtes
+    # qui attendent une connexion prennent les 40 fils du serveur, et celles qui en ont une n'ont plus
+    # de fil pour s'exécuter ; tout se fige jusqu'au délai de 10 s (20 à 25 % d'échecs à 80 utilisateurs).
+    DB = Depends(db, scope="function", max_concurrency=settings.db_pool_size)
+
+    models_lock = threading.Lock()
+
     def get_embedder() -> Embedder:
         # Créé à la première utilisation : l'interface s'ouvre même sans clé API.
-        if models["embedder"] is None:
-            try:
-                models["embedder"] = make_embedder(settings)
-            except ValueError as error:
-                raise AppError(str(error), 400) from error
+        with models_lock:  # deux premières requêtes simultanées : un seul embedder
+            if models["embedder"] is None:
+                try:
+                    models["embedder"] = make_embedder(settings)
+                except ValueError as error:
+                    raise AppError(str(error), 400) from error
         return models["embedder"]
 
     def get_generator() -> Generator:
-        """Le modèle de Plico (sa clé, ses quotas)."""
-        if models["generator"] is None:
-            try:
-                models["generator"] = make_generator(settings)
-            except ValueError as error:
-                raise AppError(str(error), 400) from error
+        """Le modèle de Plico (sa clé, ses quotas). Un seul par processus, créé sous verrou : deux
+        chaînes auraient chacune leur file d'attente, et la limite d'appels simultanés doublerait."""
+        with models_lock:
+            if models["generator"] is None:
+                try:
+                    models["generator"] = make_generator(settings)
+                except ValueError as error:
+                    raise AppError(str(error), 400) from error
         return models["generator"]
+
+    def borrow():
+        """Connexion empruntée le temps d'une lecture ou d'une écriture (voir store.borrower)."""
+        return store.pooled(settings.database_url, settings.db_pool_size)
+
+    # Fils réservés aux traitements qui attendent l'IA (agent, question). Le code synchrone de
+    # FastAPI tourne dans un réservoir de 40 fils par processus : une conversation en occupait un
+    # pendant toute la réflexion du modèle, et quelques dizaines suffisaient à priver les autres
+    # pages de fils ; elles attendaient alors en gardant leur connexion, jusqu'à vider la réserve
+    # (constaté au test de charge : 15 % d'échecs à 80 utilisateurs). Avec leurs propres fils, les
+    # conversations en trop attendent leur tour sans rien bloquer d'autre.
+    ai_threads = anyio.CapacityLimiter(AI_THREADS)
+
+    async def in_ai_threads(iterator: Iterator[str]):
+        """Flux d'un générateur synchrone, dont chaque étape tourne dans les fils réservés à l'IA."""
+        while (chunk := await anyio.to_thread.run_sync(next, iterator, None, limiter=ai_threads)) is not None:
+            yield chunk
 
     # Le modèle d'un compte : sa clé personnelle s'il en a une, sinon celui de Plico.
     generators = GeneratorResolver(settings, get_generator)
     worker = jobs.Worker(settings, storage, get_embedder, generators)
     app.state.worker = worker  # pour « plico serve », qui le fait tourner dans un fil à part
 
-    def checked_embedder(connection=Depends(db), embedder=Depends(get_embedder)) -> Embedder:
+    def checked_embedder(connection=DB, embedder=Depends(get_embedder)) -> Embedder:
         """L'embedder, s'il est bien celui qui a indexé la base (sinon : erreur 409 claire)."""
         store.check_index(connection, embedder.name, embedder.dimension)
         return embedder
@@ -355,7 +390,7 @@ def create_app(
         # Derrière Caddy (--proxy), uvicorn remplace l'adresse par celle du visiteur (X-Forwarded-For).
         return request.client.host if request.client else None
 
-    def current_user(request: Request, connection=Depends(db)) -> dict:
+    def current_user(request: Request, connection=DB) -> dict:
         user = accounts.session_user(connection, request.cookies.get(SESSION_COOKIE))
         if user is None:
             raise accounts.AuthRequired("Connectez-vous pour continuer.")
@@ -380,7 +415,7 @@ def create_app(
         owned_project(connection, item["project_id"], user, missing)
         return item
 
-    def project_or_404(project_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+    def project_or_404(project_id: int, connection=DB, user=Depends(current_user)) -> dict:
         return owned_project(connection, project_id, user)
 
     def with_session(body: dict, token: str, status: int = 200) -> JSONResponse:
@@ -530,7 +565,7 @@ def create_app(
         return response
 
     @app.get("/healthz", include_in_schema=False)
-    def healthz(connection=Depends(db)) -> dict:
+    def healthz(connection=DB) -> dict:
         """Pour Docker et le proxy : le serveur répond et la base aussi."""
         connection.execute("SELECT 1")
         return {"ok": True}
@@ -580,7 +615,7 @@ def create_app(
 
     @app.post("/api/access-requests", status_code=202)
     def request_access(body: AccessRequestCreate, background: BackgroundTasks, request: Request,
-                       connection=Depends(db)) -> dict:
+                       connection=DB) -> dict:
         request_limit.check(connection, client_ip(request))
         if not body.accept_privacy:
             raise AppError("Acceptez la politique de confidentialité pour envoyer la demande.", 422)
@@ -598,12 +633,12 @@ def create_app(
     # --- Inscription, connexion, compte ---------------------------------------------
 
     @app.get("/api/auth/status")
-    def auth_status(connection=Depends(db)) -> dict:
+    def auth_status(connection=DB) -> dict:
         """Avant toute connexion : existe-t-il déjà un compte (sinon, créer l'administrateur) ?"""
         return {"has_users": accounts.count_users(connection) > 0}
 
     @app.post("/api/auth/signup", status_code=201)
-    def signup(body: SignupRequest, request: Request, connection=Depends(db)) -> JSONResponse:
+    def signup(body: SignupRequest, request: Request, connection=DB) -> JSONResponse:
         signup_limit.check(connection, client_ip(request))
         user = accounts.sign_up(connection, body.email, body.password, body.invitation, body.accept_terms)
         accounts.audit(connection, "inscription", user["id"], ip=client_ip(request))
@@ -611,21 +646,21 @@ def create_app(
         return with_session(jsonable(user), token, 201)
 
     @app.post("/api/auth/login")
-    def login(body: LoginRequest, request: Request, connection=Depends(db)) -> JSONResponse:
+    def login(body: LoginRequest, request: Request, connection=DB) -> JSONResponse:
         login_limit.check(connection, client_ip(request))
         user = accounts.authenticate(connection, body.email, body.password, throttle, client_ip(request))
         token = accounts.open_session(connection, user["id"], request.headers.get("user-agent"), client_ip(request))
         return with_session(jsonable(user), token)
 
     @app.post("/api/auth/logout")
-    def logout(request: Request, connection=Depends(db)) -> JSONResponse:
+    def logout(request: Request, connection=DB) -> JSONResponse:
         accounts.close_session(connection, request.cookies.get(SESSION_COOKIE))
         response = JSONResponse({"logged_out": True})
         response.delete_cookie(SESSION_COOKIE, path="/")
         return response
 
     @app.post("/api/auth/forgot")
-    def forgot(body: ForgotRequest, background: BackgroundTasks, request: Request, connection=Depends(db)) -> dict:
+    def forgot(body: ForgotRequest, background: BackgroundTasks, request: Request, connection=DB) -> dict:
         """Toujours la même réponse, et l'e-mail part APRÈS elle : ni le message ni le temps de
         réponse ne disent si l'adresse a un compte. Le jeton est dans le # du lien : le navigateur
         ne l'envoie jamais au serveur dans l'adresse (ni journaux ni en-tête Referer)."""
@@ -639,7 +674,7 @@ def create_app(
         return {"sent": True}
 
     @app.post("/api/auth/reset")
-    def reset(body: ResetRequest, request: Request, connection=Depends(db)) -> JSONResponse:
+    def reset(body: ResetRequest, request: Request, connection=DB) -> JSONResponse:
         """Nouveau mot de passe, puis connexion directe (les autres sessions sont fermées)."""
         reset_limit.check(connection, client_ip(request))
         user = accounts.reset_password(connection, body.token, body.password)  # refusé si le compte est désactivé
@@ -649,7 +684,7 @@ def create_app(
         return with_session(jsonable(user), token)
 
     @app.get("/api/me")
-    def me(user=Depends(current_user), connection=Depends(db)) -> dict:
+    def me(user=Depends(current_user), connection=DB) -> dict:
         public = {k: v for k, v in user.items() if not k.startswith("llm_") and k not in ("has_own_key", "session_id")}
         return {**public, "usage": accounts.usage_today(connection, user["id"]),
                 "pages_total": accounts.total_pages(connection, user["id"]),
@@ -658,40 +693,40 @@ def create_app(
                 "ai_providers": ALLOWED_PROVIDERS, "email_enabled": email_enabled}
 
     @app.patch("/api/me")
-    def account_settings(body: AccountSettings, user=Depends(current_user), connection=Depends(db)) -> dict:
+    def account_settings(body: AccountSettings, user=Depends(current_user), connection=DB) -> dict:
         connection.execute("UPDATE users SET email_reminders = %s WHERE id = %s", (body.email_reminders, user["id"]))
         connection.commit()
         return {"email_reminders": body.email_reminders}
 
     @app.put("/api/me/ai-key")
-    def set_ai_key(body: AiKey, user=Depends(current_user), connection=Depends(db)) -> dict:
+    def set_ai_key(body: AiKey, user=Depends(current_user), connection=DB) -> dict:
         """Clé testée par un petit appel, puis enregistrée chiffrée ; jamais renvoyée en entier."""
         saved = save_key(connection, settings, user["id"], body.provider, body.model, body.api_key)
         accounts.audit(connection, "cle_ia_ajoutee", user["id"], detail=body.provider)
         return saved
 
     @app.delete("/api/me/ai-key")
-    def remove_ai_key(user=Depends(current_user), connection=Depends(db)) -> dict:
+    def remove_ai_key(user=Depends(current_user), connection=DB) -> dict:
         clear_key(connection, user["id"])
         accounts.audit(connection, "cle_ia_retiree", user["id"])
         return {"deleted": True}
 
     @app.get("/api/jobs/{job_id}")
-    def job(job_id: int, user=Depends(current_user), connection=Depends(db)) -> dict:
+    def job(job_id: int, user=Depends(current_user), connection=DB) -> dict:
         found = jobs.get_job(connection, job_id)
         if found is None or found["user_id"] != user["id"]:
             raise HTTPException(404, "Tâche introuvable")
         return found
 
     @app.post("/api/me/password")
-    def password(body: PasswordChange, request: Request, user=Depends(current_user), connection=Depends(db)) -> dict:
+    def password(body: PasswordChange, request: Request, user=Depends(current_user), connection=DB) -> dict:
         accounts.change_password(connection, user["id"], body.current, body.new,
                                  keep_token=request.cookies.get(SESSION_COOKIE))
         accounts.audit(connection, "mot_de_passe_change", user["id"], ip=client_ip(request))
         return {"changed": True}
 
     @app.delete("/api/me")
-    def delete_me(body: AccountDelete, request: Request, user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
+    def delete_me(body: AccountDelete, request: Request, user=Depends(current_user), connection=DB) -> JSONResponse:
         deleted = accounts.delete_account(connection, user["id"], body.password, storage)
         accounts.audit(connection, "compte_supprime", None, detail=f"compte n°{user['id']}", ip=client_ip(request))
         response = JSONResponse({"deleted": True, "projects": deleted})
@@ -699,25 +734,25 @@ def create_app(
         return response
 
     @app.get("/api/me/sessions")
-    def sessions(user=Depends(current_user), connection=Depends(db)) -> list[dict]:
+    def sessions(user=Depends(current_user), connection=DB) -> list[dict]:
         return [{**s, "current": s["id"] == user["session_id"]} for s in accounts.list_sessions(connection, user["id"])]
 
     @app.delete("/api/me/sessions/{session_id}")
-    def close_one_session(session_id: int, request: Request, user=Depends(current_user), connection=Depends(db)) -> dict:
+    def close_one_session(session_id: int, request: Request, user=Depends(current_user), connection=DB) -> dict:
         if not accounts.revoke_session(connection, user["id"], session_id):
             raise HTTPException(404, "Session introuvable")
         accounts.audit(connection, "session_fermee", user["id"], ip=client_ip(request))
         return {"deleted": session_id}
 
     @app.post("/api/me/sessions/close-others")
-    def close_other_sessions(request: Request, user=Depends(current_user), connection=Depends(db)) -> dict:
+    def close_other_sessions(request: Request, user=Depends(current_user), connection=DB) -> dict:
         """Déconnecter tous les autres appareils (téléphone perdu, ordinateur partagé…)."""
         closed = accounts.revoke_other_sessions(connection, user["id"], user["session_id"])
         accounts.audit(connection, "deconnexion_partout", user["id"], detail=f"{closed} session(s)", ip=client_ip(request))
         return {"closed": closed}
 
     @app.get("/api/me/export")
-    def export_me(request: Request, user=Depends(current_user), connection=Depends(db)) -> Response:
+    def export_me(request: Request, user=Depends(current_user), connection=DB) -> Response:
         """Toutes les données du compte, en ZIP (droit d'accès et de portabilité)."""
         content = accounts.export_account(connection, user["id"], storage)
         accounts.audit(connection, "export_donnees", user["id"], ip=client_ip(request))
@@ -727,19 +762,19 @@ def create_app(
     # --- Administration (administrateurs seulement) -------------------------------------
 
     @app.get("/api/admin/users")
-    def admin_users(_admin=Depends(admin_user), connection=Depends(db)) -> list[dict]:
+    def admin_users(_admin=Depends(admin_user), connection=DB) -> list[dict]:
         return accounts.list_users(connection)
 
     @app.post("/api/admin/users/{user_id}/disable")
-    def admin_disable(user_id: int, request: Request, admin=Depends(admin_user), connection=Depends(db)) -> dict:
+    def admin_disable(user_id: int, request: Request, admin=Depends(admin_user), connection=DB) -> dict:
         return accounts.set_disabled(connection, user_id, True, admin, client_ip(request))
 
     @app.post("/api/admin/users/{user_id}/enable")
-    def admin_enable(user_id: int, request: Request, admin=Depends(admin_user), connection=Depends(db)) -> dict:
+    def admin_enable(user_id: int, request: Request, admin=Depends(admin_user), connection=DB) -> dict:
         return accounts.set_disabled(connection, user_id, False, admin, client_ip(request))
 
     @app.post("/api/admin/users/{user_id}/reset-link")
-    def admin_reset_link(user_id: int, request: Request, admin=Depends(admin_user), connection=Depends(db)) -> dict:
+    def admin_reset_link(user_id: int, request: Request, admin=Depends(admin_user), connection=DB) -> dict:
         """Lien « nouveau mot de passe » à transmettre à la personne (si les e-mails ne sont pas configurés)."""
         target = accounts.get_user(connection, user_id)
         if target is None:
@@ -751,20 +786,20 @@ def create_app(
         return {"link": f"{settings.public_url}/#/reset/{found[1]}", "valid_hours": accounts.RESET_HOURS}
 
     @app.get("/api/admin/status")
-    def admin_status(_admin=Depends(admin_user), connection=Depends(db)) -> dict:
+    def admin_status(_admin=Depends(admin_user), connection=DB) -> dict:
         return monitoring.service_status(connection, settings)
 
     @app.get("/api/admin/audit")
-    def admin_audit(_admin=Depends(admin_user), connection=Depends(db)) -> dict:
+    def admin_audit(_admin=Depends(admin_user), connection=DB) -> dict:
         return {"events": accounts.recent_audit(connection, 200), "labels": accounts.AUDIT_EVENTS}
 
     @app.get("/api/admin/access-requests")
-    def access_requests(_admin=Depends(admin_user), connection=Depends(db)) -> dict:
+    def access_requests(_admin=Depends(admin_user), connection=DB) -> dict:
         return {"requests": access.list_requests(connection), "profiles": access.PROFILES,
                 "email_enabled": email_enabled}
 
     @app.post("/api/admin/access-requests/{request_id}/invite")
-    def accept_request(request_id: int, request: Request, admin=Depends(admin_user), connection=Depends(db)) -> dict:
+    def accept_request(request_id: int, request: Request, admin=Depends(admin_user), connection=DB) -> dict:
         found, code = access.invite(connection, request_id, admin["id"])
         accounts.audit(connection, "invitation_creee", None, admin["id"], f"demande d'accès de {found['email']}",
                        client_ip(request))
@@ -779,22 +814,22 @@ def create_app(
         return {"emailed": emailed, "email": found["email"], "code": code, "link": link}
 
     @app.post("/api/admin/access-requests/{request_id}/decline")
-    def decline_request(request_id: int, _admin=Depends(admin_user), connection=Depends(db)) -> dict:
+    def decline_request(request_id: int, _admin=Depends(admin_user), connection=DB) -> dict:
         access.decline(connection, request_id)
         return {"declined": request_id}
 
     @app.get("/api/admin/invitations")
-    def invitations(_admin=Depends(admin_user), connection=Depends(db)) -> list[dict]:
+    def invitations(_admin=Depends(admin_user), connection=DB) -> list[dict]:
         return accounts.list_invitations(connection)
 
     @app.post("/api/admin/invitations", status_code=201)
-    def invite(body: InvitationCreate, admin=Depends(admin_user), connection=Depends(db)) -> dict:
+    def invite(body: InvitationCreate, admin=Depends(admin_user), connection=DB) -> dict:
         code, invitation = accounts.create_invitation(connection, admin["id"], body.note, body.days)
         accounts.audit(connection, "invitation_creee", None, admin["id"], body.note or None)
         return {"code": code, **invitation}  # le code n'est montré qu'ici, une seule fois
 
     @app.delete("/api/admin/invitations/{invitation_id}")
-    def revoke(invitation_id: int, _admin=Depends(admin_user), connection=Depends(db)) -> dict:
+    def revoke(invitation_id: int, _admin=Depends(admin_user), connection=DB) -> dict:
         if not accounts.revoke_invitation(connection, invitation_id):
             raise HTTPException(404, "Invitation introuvable ou déjà utilisée")
         return {"deleted": invitation_id}
@@ -809,11 +844,11 @@ def create_app(
     # --- Projets -----------------------------------------------------------------
 
     @app.get("/api/projects")
-    def projects(connection=Depends(db), user=Depends(current_user)) -> list[dict]:
+    def projects(connection=DB, user=Depends(current_user)) -> list[dict]:
         return store.list_projects(connection, user["id"])
 
     @app.post("/api/projects", status_code=201)
-    def create(body: ProjectCreate, connection=Depends(db), user=Depends(current_user)) -> dict:
+    def create(body: ProjectCreate, connection=DB, user=Depends(current_user)) -> dict:
         check_status(body.role, body.status)
         return store.create_project(connection, **body.model_dump(exclude_none=True), owner_id=user["id"])
 
@@ -822,7 +857,7 @@ def create_app(
         return project
 
     @app.patch("/api/projects/{project_id}")
-    def update(body: ProjectUpdate, project=Depends(project_or_404), connection=Depends(db)):
+    def update(body: ProjectUpdate, project=Depends(project_or_404), connection=DB):
         # null explicite = effacer le champ, sauf pour ceux qui sont obligatoires.
         fields = {
             key: value for key, value in body.model_dump(exclude_unset=True).items()
@@ -835,7 +870,7 @@ def create_app(
         return store.update_project(connection, project["id"], **fields)
 
     @app.delete("/api/projects/{project_id}")
-    def remove_project(project=Depends(project_or_404), connection=Depends(db)) -> dict:
+    def remove_project(project=Depends(project_or_404), connection=DB) -> dict:
         for document in store.list_documents(connection, project["id"]):
             storage.delete(pdf_key({**document, "project_id": project["id"]}))
         store.delete_project(connection, project["id"])
@@ -845,14 +880,14 @@ def create_app(
     # --- Documents ---------------------------------------------------------------
 
     @app.get("/api/projects/{project_id}/documents")
-    def documents(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
+    def documents(project=Depends(project_or_404), connection=DB) -> list[dict]:
         return store.list_documents(connection, project["id"])
 
     @app.post("/api/projects/{project_id}/documents", max_body_size=UPLOAD_LIMIT)
     def upload(
         file: UploadFile,
         project=Depends(project_or_404),
-        connection=Depends(db),
+        connection=DB,
         embedder=Depends(get_embedder),
         user=Depends(current_user),
     ) -> dict:
@@ -874,7 +909,7 @@ def create_app(
         return start(connection, user, project["id"], "import", {"staged": staged, "filename": filename})
 
     @app.delete("/api/documents/{document_id}")
-    def remove_document(document_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+    def remove_document(document_id: int, connection=DB, user=Depends(current_user)) -> dict:
         document = owned(store.get_document(connection, document_id), "Document introuvable", connection, user)
         key = pdf_key(document)
         store.delete_document(connection, document_id)
@@ -882,7 +917,7 @@ def create_app(
         return {"deleted": document_id}
 
     @app.get("/api/documents/{document_id}/file")
-    def pdf_file(document_id: int, connection=Depends(db), user=Depends(current_user)) -> Response:
+    def pdf_file(document_id: int, connection=DB, user=Depends(current_user)) -> Response:
         document = owned(store.get_document(connection, document_id), "Fichier PDF introuvable", connection, user)
         return file_response(pdf_key(document), "Fichier PDF introuvable", media_type="application/pdf", inline=True)
 
@@ -907,7 +942,7 @@ def create_app(
     def search(
         request: SearchRequest,
         project=Depends(project_or_404),
-        connection=Depends(db),
+        connection=DB,
         embedder=Depends(checked_embedder),
     ):
         # Recherche brute, sans IA : chaque question est prise telle quelle.
@@ -920,19 +955,22 @@ def create_app(
         return reply(project, request, payload, "", connection)
 
     @app.post("/api/projects/{project_id}/ask")
-    def ask(
-        request: SearchRequest,
-        project=Depends(project_or_404),
-        connection=Depends(db),
-        embedder=Depends(checked_embedder),
-        user=Depends(current_user),
-    ):
-        generator, own_key = generators.for_user(connection, user["id"])
-        if not own_key:
-            accounts.check_quota(connection, user, "ia", 1, limits)
-        messages = conversation_messages(project, request.conversation_id, connection)
+    async def ask(project_id: int, request: SearchRequest, http: Request, embedder=Depends(get_embedder)):
+        return await anyio.to_thread.run_sync(answer_now, project_id, request, http, embedder, limiter=ai_threads)
+
+    def answer_now(project_id: int, request: SearchRequest, http: Request, embedder: Embedder) -> dict:
+        # Sans connexion prêtée pour toute la requête : elle n'est empruntée que pour vérifier, chercher
+        # et enregistrer, et rendue pendant les deux appels au modèle (reformulation, réponse).
+        with borrow() as connection:
+            user = current_user(http, connection)
+            project = owned_project(connection, project_id, user)
+            store.check_index(connection, embedder.name, embedder.dimension)
+            generator, own_key = generators.for_user(connection, user["id"])
+            if not own_key:
+                accounts.check_quota(connection, user, "ia", 1, limits)
+            messages = conversation_messages(project, request.conversation_id, connection)
         standalone, answer = answer_in_conversation(
-            connection, request.query, history_from_messages(messages), embedder, generator,
+            borrow, request.query, history_from_messages(messages), embedder, generator,
             request.k, request.document_id, project["id"],
         )
         payload = {
@@ -943,15 +981,16 @@ def create_app(
             "checks": [asdict(c) for c in answer.checks],
             "sources": [asdict(s) for s in answer.sources],
         }
-        if not own_key:
-            accounts.record_usage(connection, user["id"], "ia")
-        return reply(project, request, payload, answer.text, connection)
+        with borrow() as connection:
+            if not own_key:
+                accounts.record_usage(connection, user["id"], "ia")
+            return reply(project, request, payload, answer.text, connection)
 
     @app.post("/api/projects/{project_id}/agent")
     def agent(
         request: SearchRequest,
         project=Depends(project_or_404),
-        connection=Depends(db),
+        connection=DB,
         embedder=Depends(checked_embedder),
         user=Depends(current_user),
     ) -> StreamingResponse:
@@ -967,15 +1006,16 @@ def create_app(
 
         def events() -> Iterator[str]:
             # Le flux part après la fin de la requête : il a sa propre connexion à la base.
+            # Pas de connexion gardée pendant la conversation : chaque outil emprunte la sienne et
+            # la rend aussitôt, pour que l'attente du modèle n'immobilise pas la réserve.
             try:
-                with store.pooled(settings.database_url, settings.db_pool_size) as stream_connection:
-                    toolbox = ProjectToolbox(stream_connection, project["id"], embedder,
-                                             request.document_id, min(request.k, 12))
-                    system = system_instruction(project, toolbox.documents, profile=toolbox.profile)
-                    for event in run_agent(request.query, history, generator, toolbox, system):
-                        if event["type"] == "answer":
-                            payload = {key: value for key, value in event.items() if key != "type"}
-                            # Enregistrée seulement une fois la réponse obtenue, comme pour /ask.
+                toolbox = ProjectToolbox(borrow, project["id"], embedder, request.document_id, min(request.k, 12))
+                system = system_instruction(project, toolbox.documents, profile=toolbox.profile)
+                for event in run_agent(request.query, history, generator, toolbox, system):
+                    if event["type"] == "answer":
+                        payload = {key: value for key, value in event.items() if key != "type"}
+                        # Enregistrée seulement une fois la réponse obtenue, comme pour /ask.
+                        with borrow() as stream_connection:
                             conversation_id = store.save_exchange(
                                 stream_connection, project["id"], request.conversation_id,
                                 request.query, payload["answer"], payload)
@@ -983,52 +1023,52 @@ def create_app(
                                                       [p["id"] for p in payload["proposals"]], conversation_id)
                             if not own_key:
                                 accounts.record_usage(stream_connection, user["id"], "ia")
-                            event = {"type": "answer", "conversation_id": conversation_id, **payload}
-                        yield _ndjson(event)
+                        event = {"type": "answer", "conversation_id": conversation_id, **payload}
+                    yield _ndjson(event)
             except Exception as error:  # le statut HTTP est déjà parti : l'erreur devient un événement
                 app_error = explain(error)
                 if app_error is not None:
                     log.warning("%s : %s", type(error).__name__, error)
                 yield _ndjson({"type": "error", "detail": str(app_error) if app_error else _unexpected(error)})
 
-        return StreamingResponse(events(), media_type="application/x-ndjson",
+        return StreamingResponse(in_ai_threads(events()), media_type="application/x-ndjson",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     # --- Actions : propositions de l'agent et suivi du projet -----------------------
     # L'agent ne fait que proposer ; ces routes, appelées par un clic de l'utilisateur,
     # sont les seules à créer ou modifier des tâches.
 
-    def proposal_or_404(proposal_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+    def proposal_or_404(proposal_id: int, connection=DB, user=Depends(current_user)) -> dict:
         return owned(actions.get_proposal(connection, proposal_id), "Proposition introuvable", connection, user)
 
-    def task_or_404(task_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+    def task_or_404(task_id: int, connection=DB, user=Depends(current_user)) -> dict:
         return owned(actions.get_task(connection, task_id), "Tâche introuvable", connection, user)
 
     @app.get("/api/projects/{project_id}/proposals")
-    def proposals(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
+    def proposals(project=Depends(project_or_404), connection=DB) -> list[dict]:
         return actions.list_proposals(connection, project["id"])
 
     @app.post("/api/proposals/{proposal_id}/accept")
-    def accept(body: AcceptRequest, proposal=Depends(proposal_or_404), connection=Depends(db)) -> dict:
+    def accept(body: AcceptRequest, proposal=Depends(proposal_or_404), connection=DB) -> dict:
         return actions.decide_proposal(connection, proposal["id"], True, body.items, body.title,
                                        body.content, body.decision, body.note)
 
     @app.post("/api/proposals/{proposal_id}/reject")
-    def reject(proposal=Depends(proposal_or_404), connection=Depends(db)) -> dict:
+    def reject(proposal=Depends(proposal_or_404), connection=DB) -> dict:
         return actions.decide_proposal(connection, proposal["id"], False)
 
     @app.get("/api/projects/{project_id}/tasks")
-    def tasks(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
+    def tasks(project=Depends(project_or_404), connection=DB) -> list[dict]:
         return actions.list_tasks(connection, project["id"])
 
     @app.post("/api/projects/{project_id}/tasks", status_code=201)
-    def add_task(body: TaskCreate, project=Depends(project_or_404), connection=Depends(db)) -> dict:
+    def add_task(body: TaskCreate, project=Depends(project_or_404), connection=DB) -> dict:
         if body.kind == "echeance" and body.due_at is None:
             raise HTTPException(422, "Une échéance doit avoir une date")
         return actions.create_task(connection, project["id"], body.kind, body.label.strip(), body.due_at)
 
     @app.patch("/api/tasks/{task_id}")
-    def edit_task(body: TaskUpdate, task=Depends(task_or_404), connection=Depends(db)) -> dict:
+    def edit_task(body: TaskUpdate, task=Depends(task_or_404), connection=DB) -> dict:
         fields = body.model_dump(exclude_unset=True)
         fields = {k: v for k, v in fields.items() if v is not None or k == "due_at"}
         if (fields.get("kind", task["kind"]) == "echeance"
@@ -1037,27 +1077,27 @@ def create_app(
         return actions.update_task(connection, task["id"], **fields)
 
     @app.delete("/api/tasks/{task_id}")
-    def remove_task(task=Depends(task_or_404), connection=Depends(db)) -> dict:
+    def remove_task(task=Depends(task_or_404), connection=DB) -> dict:
         actions.delete_task(connection, task["id"])
         return {"deleted": task["id"]}
 
-    def draft_or_404(draft_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+    def draft_or_404(draft_id: int, connection=DB, user=Depends(current_user)) -> dict:
         return owned(actions.get_draft(connection, draft_id), "Document introuvable", connection, user)
 
     @app.get("/api/projects/{project_id}/drafts")
-    def drafts(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
+    def drafts(project=Depends(project_or_404), connection=DB) -> list[dict]:
         return actions.list_drafts(connection, project["id"])
 
     @app.get("/api/projects/{project_id}/decision")
-    def decision(project=Depends(project_or_404), connection=Depends(db)) -> dict | None:
+    def decision(project=Depends(project_or_404), connection=DB) -> dict | None:
         return actions.latest_decision(connection, project["id"])
 
     @app.patch("/api/drafts/{draft_id}")
-    def edit_draft(body: DraftUpdate, draft=Depends(draft_or_404), connection=Depends(db)) -> dict:
+    def edit_draft(body: DraftUpdate, draft=Depends(draft_or_404), connection=DB) -> dict:
         return actions.update_draft(connection, draft["id"], body.title, body.content)
 
     @app.delete("/api/drafts/{draft_id}")
-    def remove_draft(draft=Depends(draft_or_404), connection=Depends(db)) -> dict:
+    def remove_draft(draft=Depends(draft_or_404), connection=DB) -> dict:
         actions.delete_draft(connection, draft["id"])
         return {"deleted": draft["id"]}
 
@@ -1070,18 +1110,18 @@ def create_app(
             headers={"Content-Disposition": f'attachment; filename="{filename_for(draft["title"])}"'})
 
     @app.get("/api/profile")
-    def profile(connection=Depends(db), user=Depends(current_user)) -> dict:
+    def profile(connection=DB, user=Depends(current_user)) -> dict:
         return actions.get_profile(connection, user["id"])
 
     @app.put("/api/profile")
-    def save_profile(body: Profile, connection=Depends(db), user=Depends(current_user)) -> dict:
+    def save_profile(body: Profile, connection=DB, user=Depends(current_user)) -> dict:
         return actions.save_profile(connection, user["id"],
                                     **{k: (v or "").strip() for k, v in body.model_dump().items()})
 
     # --- Veille : les avis en ligne qui correspondent à l'entreprise ---------------------
 
     @app.get("/api/veille")
-    def watch(user=Depends(current_user), connection=Depends(db)) -> dict:
+    def watch(user=Depends(current_user), connection=DB) -> dict:
         profile = actions.get_profile(connection, user["id"])
         return {"matches": veille.matches(connection, user["id"]), "sources": veille.source_status(connection),
                 "settings": {"enabled": profile["watch_enabled"], "countries": profile["watch_countries"],
@@ -1100,12 +1140,12 @@ def create_app(
         return start(connection, user, None, "alert_import", payload)
 
     @app.post("/api/veille/alerts")
-    def paste_alert(body: PastedAlert, user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
+    def paste_alert(body: PastedAlert, user=Depends(current_user), connection=DB) -> JSONResponse:
         """Alerte collée depuis sa messagerie : avis extraits (privés), puis triés pour ce compte."""
         return _alert_job(connection, user, {"text": body.text})
 
     @app.post("/api/veille/alerts/file", max_body_size=UPLOAD_LIMIT)
-    def upload_alert(file: UploadFile, user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
+    def upload_alert(file: UploadFile, user=Depends(current_user), connection=DB) -> JSONResponse:
         """Fichier .eml (« Enregistrer le message » dans la messagerie)."""
         raw = file.file.read(alerts.MAX_EMAIL_BYTES + 1)
         if len(raw) > alerts.MAX_EMAIL_BYTES:
@@ -1113,12 +1153,12 @@ def create_app(
         return _alert_job(connection, user, {"raw": raw.decode("utf-8", errors="replace")})
 
     @app.post("/api/veille/alerts/address")
-    def renew_alert_address(user=Depends(current_user), connection=Depends(db)) -> dict:
+    def renew_alert_address(user=Depends(current_user), connection=DB) -> dict:
         """Nouvelle adresse d'alertes : l'ancienne ne marche plus (si elle a été divulguée)."""
         return {"address": alerts.alert_address(settings, alerts.ensure_token(connection, user["id"], renew=True))}
 
     @app.put("/api/veille/settings")
-    def watch_settings(body: WatchSettings, user=Depends(current_user), connection=Depends(db)) -> dict:
+    def watch_settings(body: WatchSettings, user=Depends(current_user), connection=DB) -> dict:
         unknown = [c for c in body.countries if c not in veille.COUNTRIES]
         if unknown:
             raise HTTPException(422, f"Pays inconnus : {', '.join(unknown)}")
@@ -1128,7 +1168,7 @@ def create_app(
                 "keywords": profile["watch_keywords"], "email": profile["watch_email"]}
 
     @app.post("/api/veille/refresh")
-    def watch_refresh(user=Depends(current_user), connection=Depends(db)) -> JSONResponse:
+    def watch_refresh(user=Depends(current_user), connection=DB) -> JSONResponse:
         """Veille tout de suite (sinon : chaque matin) : nouveaux avis, puis tri pour ce compte."""
         profile = actions.get_profile(connection, user["id"])
         if not profile["watch_enabled"] or not veille.watch_text(profile).strip():
@@ -1140,7 +1180,7 @@ def create_app(
         return start(connection, user, None, "veille", {})
 
     @app.post("/api/veille/{notice_id}/project", status_code=201)
-    def watch_project(notice_id: int, user=Depends(current_user), connection=Depends(db)) -> dict:
+    def watch_project(notice_id: int, user=Depends(current_user), connection=DB) -> dict:
         """Avis -> projet : informations reprises de l'avis, avis importé comme premier document,
         deux premières tâches au suivi. Un clic de l'utilisateur : rien n'est fait sans lui."""
         match = connection.execute("SELECT project_id FROM notice_matches WHERE user_id = %s AND notice_id = %s",
@@ -1168,7 +1208,7 @@ def create_app(
         return {"project": store.get_project(connection, project["id"]), "job": job, "existing": False}
 
     @app.post("/api/veille/{notice_id}/dismiss")
-    def watch_dismiss(notice_id: int, user=Depends(current_user), connection=Depends(db)) -> dict:
+    def watch_dismiss(notice_id: int, user=Depends(current_user), connection=DB) -> dict:
         updated = connection.execute("UPDATE notice_matches SET dismissed = true WHERE user_id = %s AND notice_id = %s",
                                      (user["id"], notice_id)).rowcount
         connection.commit()
@@ -1178,7 +1218,7 @@ def create_app(
 
     # --- Dossier de réponse : « Mes pièces » et l'onglet Dossier de chaque projet ----------
 
-    def company_document_or_404(document_id: int, user=Depends(current_user), connection=Depends(db)) -> dict:
+    def company_document_or_404(document_id: int, user=Depends(current_user), connection=DB) -> dict:
         found = dossier.get_company_document(connection, document_id)
         if found is None or found["user_id"] != user["id"]:
             raise HTTPException(404, "Pièce introuvable")
@@ -1191,23 +1231,23 @@ def create_app(
             raise HTTPException(422, "Date invalide (format AAAA-MM-JJ)") from error
 
     @app.get("/api/company-documents")
-    def company_documents(user=Depends(current_user), connection=Depends(db)) -> dict:
+    def company_documents(user=Depends(current_user), connection=DB) -> dict:
         return {"documents": dossier.list_company_documents(connection, user["id"]), "kinds": dossier.DOCUMENT_KINDS}
 
     @app.post("/api/company-documents", status_code=201, max_body_size=UPLOAD_LIMIT)
     def add_company_document(file: UploadFile, kind: str = Form(...), label: str = Form(""),
                              issued_on: str = Form(""), expires_on: str = Form(""),
-                             user=Depends(current_user), connection=Depends(db)) -> dict:
+                             user=Depends(current_user), connection=DB) -> dict:
         return dossier.add_company_document(connection, storage, user["id"], kind, label, file.filename or "piece",
                                             file.file, _date(issued_on), _date(expires_on))
 
     @app.patch("/api/company-documents/{document_id}")
     def edit_company_document(body: CompanyDocumentUpdate, document=Depends(company_document_or_404),
-                              connection=Depends(db)) -> dict:
+                              connection=DB) -> dict:
         return dossier.update_company_document(connection, document["id"], **body.model_dump(exclude_unset=True))
 
     @app.delete("/api/company-documents/{document_id}")
-    def remove_company_document(document=Depends(company_document_or_404), connection=Depends(db)) -> dict:
+    def remove_company_document(document=Depends(company_document_or_404), connection=DB) -> dict:
         dossier.delete_company_document(connection, storage, document)
         return {"deleted": document["id"]}
 
@@ -1216,10 +1256,10 @@ def create_app(
         return file_response(dossier.company_key(document), "Fichier introuvable", filename=document["filename"])
 
     @app.get("/api/projects/{project_id}/dossier")
-    def bid_dossier(project=Depends(project_or_404), connection=Depends(db)) -> dict:
+    def bid_dossier(project=Depends(project_or_404), connection=DB) -> dict:
         return {**dossier.readiness(connection, project), "status_labels": dossier.STATUS_LABELS}
 
-    def provider_or_404(provider_id: int, user=Depends(current_user), connection=Depends(db)) -> dict:
+    def provider_or_404(provider_id: int, user=Depends(current_user), connection=DB) -> dict:
         provider = dossier.get_provider(connection, provider_id)
         task = actions.get_task(connection, provider["task_id"]) if provider else None
         owned(task, "Document introuvable", connection, user)
@@ -1227,7 +1267,7 @@ def create_app(
 
     @app.post("/api/tasks/{task_id}/providers", status_code=201)
     def add_piece_provider(body: PieceProvider, task=Depends(task_or_404), user=Depends(current_user),
-                           connection=Depends(db)) -> dict:
+                           connection=DB) -> dict:
         """L'utilisateur ajoute un document à une pièce exigée (une pièce peut en demander plusieurs)."""
         if (body.company_document_id is None) == (body.draft_id is None):
             raise HTTPException(422, "Choisissez une pièce ou un document rédigé.")
@@ -1243,38 +1283,38 @@ def create_app(
         return dossier.get_provider(connection, provider_id)
 
     @app.delete("/api/providers/{provider_id}")
-    def remove_piece_provider(provider=Depends(provider_or_404), connection=Depends(db)) -> dict:
+    def remove_piece_provider(provider=Depends(provider_or_404), connection=DB) -> dict:
         dossier.remove_provider(connection, storage, provider["project_id"], provider)
         return {"deleted": provider["id"]}
 
     @app.post("/api/providers/{provider_id}/confirm")
-    def confirm_piece_provider(provider=Depends(provider_or_404), connection=Depends(db)) -> dict:
+    def confirm_piece_provider(provider=Depends(provider_or_404), connection=DB) -> dict:
         """L'utilisateur confirme une suggestion de l'IA."""
         dossier.confirm_provider(connection, provider["id"])
         return dossier.get_provider(connection, provider["id"])
 
     @app.put("/api/tasks/{task_id}/requirement")
-    def piece_requirement(body: PieceRequirement, task=Depends(task_or_404), connection=Depends(db)) -> dict:
+    def piece_requirement(body: PieceRequirement, task=Depends(task_or_404), connection=DB) -> dict:
         """Correction à la main du nombre de documents exigés (ou de leur durée de validité)."""
         dossier.set_required(connection, task["id"], body.required_count, body.validity_months)
         return actions.get_task(connection, task["id"])
 
     @app.post("/api/tasks/{task_id}/attachment", status_code=201, max_body_size=UPLOAD_LIMIT)
-    def attach_file(file: UploadFile, task=Depends(task_or_404), connection=Depends(db)) -> dict:
+    def attach_file(file: UploadFile, task=Depends(task_or_404), connection=DB) -> dict:
         provider_id = dossier.save_attachment(connection, storage, task["project_id"], task["id"],
                                               file.filename or "fichier", file.file)
         return dossier.get_provider(connection, provider_id)
 
     @app.post("/api/projects/{project_id}/dossier/suggest")
     def suggest_dossier(project=Depends(project_or_404), user=Depends(current_user),
-                        connection=Depends(db)) -> JSONResponse:
+                        connection=DB) -> JSONResponse:
         _generator, own_key = generators.for_user(connection, user["id"])
         if not own_key:
             accounts.check_quota(connection, user, "ia", 1, limits)
         return start(connection, user, project["id"], "bid_match", {})
 
     @app.get("/api/projects/{project_id}/dossier.zip")
-    def dossier_zip(project=Depends(project_or_404), connection=Depends(db)) -> Response:
+    def dossier_zip(project=Depends(project_or_404), connection=DB) -> Response:
         """Le dossier à déposer : bordereau, puis les pièces numérotées dans l'ordre de la checklist."""
         content = dossier.export_zip(connection, project, storage)
         name = re.sub(r"[^A-Za-z0-9]+", "-", project["name"]).strip("-")[:50] or "dossier"
@@ -1282,7 +1322,7 @@ def create_app(
                         headers={"Content-Disposition": f'attachment; filename="dossier-{name}.zip"'})
 
     @app.post("/api/projects/{project_id}/deposit")
-    def deposit(project=Depends(project_or_404), connection=Depends(db)) -> dict:
+    def deposit(project=Depends(project_or_404), connection=DB) -> dict:
         """L'utilisateur déclare avoir déposé son offre (Plico ne dépose jamais lui-même)."""
         if project["role"] != "soumissionnaire":
             raise HTTPException(422, "Le dépôt concerne les projets où vous répondez à un appel d'offres.")
@@ -1292,20 +1332,20 @@ def create_app(
         return store.get_project(connection, project["id"])
 
     @app.get("/api/upcoming")
-    def upcoming(days: int = 30, connection=Depends(db), user=Depends(current_user)) -> list[dict]:
+    def upcoming(days: int = 30, connection=DB, user=Depends(current_user)) -> list[dict]:
         """Rappels : échéances en retard ou à venir, tous les projets du compte."""
         return actions.upcoming(connection, max(1, min(days, 365)), user["id"])
 
     # --- Fiche de synthèse ---------------------------------------------------------
 
     @app.get("/api/projects/{project_id}/fiche")
-    def fiche(project=Depends(project_or_404), connection=Depends(db)) -> dict:
+    def fiche(project=Depends(project_or_404), connection=DB) -> dict:
         return {"fiche": store.get_fiche(connection, project["id"]), "labels": LABELS}
 
     @app.post("/api/projects/{project_id}/fiche")
     def generate_fiche(
         project=Depends(project_or_404),
-        connection=Depends(db),
+        connection=DB,
         _embedder=Depends(checked_embedder),  # index cohérent : vérifié avant de mettre en file
         user=Depends(current_user),
     ) -> JSONResponse:
@@ -1319,16 +1359,16 @@ def create_app(
     # --- Conversations -----------------------------------------------------------
 
     @app.get("/api/projects/{project_id}/conversations")
-    def conversations(project=Depends(project_or_404), connection=Depends(db)) -> list[dict]:
+    def conversations(project=Depends(project_or_404), connection=DB) -> list[dict]:
         return store.list_conversations(connection, project["id"])
 
     @app.get("/api/conversations/{conversation_id}")
-    def conversation(conversation_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+    def conversation(conversation_id: int, connection=DB, user=Depends(current_user)) -> dict:
         found = owned(store.get_conversation(connection, conversation_id), "Conversation introuvable", connection, user)
         return {**found, "messages": store.list_messages(connection, conversation_id)}
 
     @app.delete("/api/conversations/{conversation_id}")
-    def remove_conversation(conversation_id: int, connection=Depends(db), user=Depends(current_user)) -> dict:
+    def remove_conversation(conversation_id: int, connection=DB, user=Depends(current_user)) -> dict:
         owned(store.get_conversation(connection, conversation_id), "Conversation introuvable", connection, user)
         store.delete_conversation(connection, conversation_id)
         return {"deleted": conversation_id}

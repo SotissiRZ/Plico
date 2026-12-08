@@ -6,6 +6,7 @@ from typing import Protocol
 import psycopg
 from pydantic import BaseModel
 
+from plico.db import Borrow, borrower
 from plico.embeddings import Embedder
 from plico.providers.chain import GenerationUnavailable  # noqa: F401 (réexporté)
 from plico.retrieve import SearchResult, hybrid_search
@@ -76,7 +77,7 @@ def cited_numbers(text: str, source_count: int) -> list[int]:
 
 
 def answer_question(
-    connection: psycopg.Connection,
+    connection: "psycopg.Connection | Borrow",
     question: str,
     embedder: Embedder,
     generator: Generator,
@@ -84,9 +85,9 @@ def answer_question(
     document_id: int | None = None,
     project_id: int | None = None,
 ) -> Answer:
-    sources = hybrid_search(
-        connection, question, embedder.embed_query(question), limit, document_id, project_id
-    )
+    vector = embedder.embed_query(question)
+    with borrower(connection)() as borrowed:  # connexion rendue avant d'appeler le modèle
+        sources = hybrid_search(borrowed, question, vector, limit, document_id, project_id)
     if not sources:
         return Answer(NOT_FOUND, [], [])
     text = generator.generate(SYSTEM_INSTRUCTION, build_prompt(question, sources))

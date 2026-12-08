@@ -4,6 +4,7 @@ Aucun service d'IA n'est appelé : le modèle est simulé (ScriptedModel) ou ses
 vers un faux serveur local, comme dans test_pipeline.py.
 """
 import json
+from contextlib import nullcontext
 
 import httpx
 import pytest
@@ -46,6 +47,7 @@ class OfflineToolbox(ProjectToolbox):
 
     def __init__(self, results=(CAUTION, DEADLINE)):
         self.connection, self.project_id, self.proposals = None, 1, []
+        self.borrow = lambda: nullcontext(None)  # chaque outil « emprunte » une connexion : ici, aucune
         self.documents = [{"id": 1, "filename": "rc.pdf", "pages": 3}]
         self.document_id = None
         self.results = list(results)
