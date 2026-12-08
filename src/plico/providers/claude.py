@@ -88,7 +88,7 @@ class AnthropicModel:
                 client = anthropic.Anthropic(api_key=api_key, **options) if api_key else anthropic.Anthropic(**options)
             except anthropic.AnthropicError as error:
                 raise ValueError(
-                    "Aucune clé Anthropic : renseigne LLM_API_KEY ou ANTHROPIC_API_KEY dans .env"
+                    "Aucune clé Anthropic : renseignez LLM_API_KEY ou ANTHROPIC_API_KEY dans .env"
                 ) from error
         self.client = client
         self.name = model

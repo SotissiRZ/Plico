@@ -34,7 +34,7 @@ def _cipher(settings: Settings) -> Fernet:
     try:
         return Fernet(settings.secret_key.encode())
     except ValueError as error:
-        raise AppError("PLICO_SECRET_KEY est mal formée : génère-la avec « python -m plico secret-key ».", 503) from error
+        raise AppError("PLICO_SECRET_KEY est mal formée : générez-la avec « python -m plico secret-key ».", 503) from error
 
 
 def new_secret_key() -> str:
@@ -63,7 +63,7 @@ class OwnKeyGenerator:
         try:
             return getattr(self.chain, method)(*args, **kwargs)
         except AuthError as error:
-            raise AppError(f"Ta clé API personnelle ({self.provider}) est refusée : vérifie-la ou retire-la "
+            raise AppError(f"Votre clé API personnelle ({self.provider}) est refusée : vérifiez-la ou retirez-la "
                            "dans « Mon compte ».", 502) from error
 
     def generate(self, *args, **kwargs):
@@ -90,7 +90,7 @@ def save_key(connection: psycopg.Connection, settings: Settings, user_id: int, p
         raise AppError(f"Fournisseur non pris en charge : {provider}.", 422)
     model, api_key = model.strip(), api_key.strip()
     if not model or len(api_key) < 8:
-        raise AppError("Indique le modèle et la clé API.", 422)
+        raise AppError("Indiquez le modèle et la clé API.", 422)
     cipher = _cipher(settings)
     if test:
         generator = build_generator(settings, provider, model, api_key)
@@ -101,7 +101,7 @@ def save_key(connection: psycopg.Connection, settings: Settings, user_id: int, p
         except RequestError as error:
             raise AppError(f"Le fournisseur refuse la requête (modèle « {model} » inconnu ?) : {error}", 422) from error
         except (TemporaryError, ServiceUnavailable) as error:
-            raise AppError("Le fournisseur ne répond pas pour l'instant : réessaie dans quelques minutes.", 503) from error
+            raise AppError("Le fournisseur ne répond pas pour l'instant : réessayez dans quelques minutes.", 503) from error
         except ProviderError as error:
             raise AppError(f"Clé non vérifiée : {error}", 422) from error
     connection.execute(
@@ -128,7 +128,7 @@ def stored_key(connection: psycopg.Connection, settings: Settings, user_id: int)
     except InvalidToken:
         # PLICO_SECRET_KEY a changé : la clé ne peut plus être lue, l'utilisateur doit la ressaisir.
         log.warning("Clé personnelle illisible pour le compte %s (PLICO_SECRET_KEY changée ?)", user_id)
-        raise AppError("Ta clé API personnelle n'est plus lisible : enregistre-la de nouveau dans « Mon compte ».", 409)
+        raise AppError("Votre clé API personnelle n'est plus lisible : enregistrez-la de nouveau dans « Mon compte ».", 409)
     return {"provider": row[0], "model": row[1], "api_key": api_key}
 
 

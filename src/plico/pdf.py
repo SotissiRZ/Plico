@@ -52,8 +52,8 @@ def _open(source: Path | bytes) -> pymupdf.Document:
     if document.needs_pass:
         document.close()
         raise InvalidDocument(
-            "Ce PDF est protégé par un mot de passe : enregistre une copie sans mot de passe "
-            "puis réessaie."
+            "Ce PDF est protégé par un mot de passe : enregistrez une copie sans mot de passe "
+            "puis réessayez."
         )
     return document
 

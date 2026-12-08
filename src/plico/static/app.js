@@ -59,22 +59,22 @@ const state = {meta: null, projects: [], project: null, documents: [], tab: "que
 // (un proxy ou une coupure peut renvoyer une page HTML sans message).
 const STATUS_MESSAGES = {
   413: "Fichier ou envoi trop volumineux.",
-  429: "Trop de requêtes en peu de temps : patiente quelques minutes, puis réessaie.",
-  502: "Plico redémarre ou est en maintenance : réessaie dans un instant.",
-  503: "Service momentanément indisponible : réessaie dans un instant.",
-  504: "Le serveur a mis trop de temps à répondre : réessaie dans un instant.",
+  429: "Trop de requêtes en peu de temps : patientez quelques minutes, puis réessayez.",
+  502: "Plico redémarre ou est en maintenance : réessayez dans un instant.",
+  503: "Service momentanément indisponible : réessayez dans un instant.",
+  504: "Le serveur a mis trop de temps à répondre : réessayez dans un instant.",
 };
 function errorFor(response, body) {
   const detail = typeof body?.detail === "string" ? body.detail : null;
   const error = new Error(detail || STATUS_MESSAGES[response.status]
-    || (response.status >= 500 ? `Erreur du serveur (code ${response.status}) : réessaie dans un instant.`
+    || (response.status >= 500 ? `Erreur du serveur (code ${response.status}) : réessayez dans un instant.`
                                : `Requête refusée (code ${response.status}).`));
   error.status = response.status;
   return error;
 }
 const NETWORK_ERROR = () => new Error(navigator.onLine === false
-  ? "Pas de connexion internet : réessaie quand elle sera revenue."
-  : "Le serveur ne répond pas : vérifie ta connexion, puis réessaie.");
+  ? "Pas de connexion internet : réessayez quand elle sera revenue."
+  : "Le serveur ne répond pas : vérifiez votre connexion, puis réessayez.");
 
 async function api(path, options = {}) {
   if (options.json !== undefined) {
@@ -237,31 +237,52 @@ async function loadProjects() {
   renderProjectList();
 }
 
+// Projets terminés (gagnés, perdus, abandonnés…) : rangés à part, sous « Projets clos ».
+const CLOSED_STATUSES = new Set(["gagne", "perdu", "abandonne", "attribue", "annule"]);
+const isClosed = (p) => CLOSED_STATUSES.has(p.status);
+const STATUS_DOT = {soumis: "wait", gagne: "won", attribue: "won", perdu: "", abandonne: "", annule: ""};
+const statusDot = (p) => `<span class="dot ${STATUS_DOT[p.status] ?? "live"}" title="${esc(STATUS_LABELS[p.status] || p.status)}"></span>`;
+// Échéance à afficher : la plus proche entre la date limite et la prochaine tâche du suivi.
+const nextDate = (p) => (p.next_due && (!p.deadline || new Date(p.next_due) < new Date(p.deadline)) ? p.next_due : p.deadline);
+let showClosed = false;
+
 function renderProjectList() {
   const filter = $("#filter").value.trim().toLowerCase();
-  const items = state.projects.filter((p) =>
+  const matching = state.projects.filter((p) =>
     !filter || [p.name, p.reference, p.organization].some((v) => (v || "").toLowerCase().includes(filter)));
   const current = route().id;
-  $("#projects").innerHTML = items.length ? items.map((p) => `<li>
-      <a class="project-item ${p.id === current ? "active" : ""}" href="#/p/${p.id}" style="text-decoration:none;color:inherit">
-        <span class="name-row"><span class="name">${esc(p.name)}</span>
-          <span class="count" title="Documents">${p.document_count} doc.</span></span>
-        <span class="meta">
-          <span class="badge role-${p.role}">${ROLE_SHORT[p.role]}</span>
-          ${p.market_type ? `<span class="badge">${p.market_type === "prive" ? "Privé" : "Public"}</span>` : ""}
-          <span>${esc(STATUS_LABELS[p.status] || p.status)}</span>
-          ${deadlineBadge(p.next_due && (!p.deadline || new Date(p.next_due) < new Date(p.deadline)) ? p.next_due : p.deadline)}
-          ${p.pending_proposals ? `<span class="badge to-validate" title="Propositions de l'agent à valider">À valider</span>` : ""}
-        </span>
-      </a></li>`).join("")
-    : `<li class="muted" style="padding:8px">${state.projects.length ? "Aucun projet ne correspond." : "Aucun projet pour l'instant."}</li>`;
+  const open = matching.filter((p) => !isClosed(p));
+  const closed = matching.filter(isClosed);
+  // Une recherche montre tout ; le projet ouvert reste visible même s'il est clos.
+  const visible = filter || showClosed ? matching : [...open, ...closed.filter((p) => p.id === current)];
+  const item = (p) => `<li>
+      <a class="project-item ${p.id === current ? "active" : ""}" href="#/p/${p.id}" style="text-decoration:none;color:inherit"
+         title="${esc(p.name)}">
+        <span class="name-row">${statusDot(p)}<span class="name">${esc(p.name)}</span>
+          ${isClosed(p) ? "" : deadlineBadge(nextDate(p))}</span>
+        <span class="meta"><span class="sub">${esc(ROLE_SHORT[p.role])}${p.market_type ? ` · ${p.market_type === "prive" ? "Privé" : "Public"}` : ""}
+          · ${esc(STATUS_LABELS[p.status] || p.status)}</span>
+          ${p.pending_proposals ? `<span class="badge to-validate" title="Propositions de l'agent à valider">À valider</span>` : ""}</span>
+      </a></li>`;
+  const hidden = filter ? 0 : closed.length - visible.filter(isClosed).length;
+  $("#project-count").textContent = state.projects.length ? `${open.length} en cours` : "";
+  $("#projects").innerHTML = (visible.length ? visible.map(item).join("")
+      : `<li class="muted" style="padding:8px 10px;font-size:13.5px">${state.projects.length ? "Aucun projet ne correspond." : "Aucun projet pour l'instant."}</li>`)
+    + (!filter && closed.length ? `<li><button type="button" class="closed-toggle" data-toggle-closed>${showClosed
+        ? "Masquer les projets clos" : `Afficher les projets clos (${hidden})`}</button></li>` : "");
 }
 $("#filter").addEventListener("input", renderProjectList);
+$("#projects").addEventListener("click", (e) => {
+  if (!e.target.closest("[data-toggle-closed]")) return;
+  showClosed = !showClosed;
+  renderProjectList();
+});
 
 async function render() {
   const {id, tab} = route();
   renderProjectList();
   for (const page of ["veille", "pieces", "admin"]) $(`#nav-${page}`).classList.toggle("on", location.hash === `#/${page}`);
+  $("#nav-home").classList.toggle("on", !id && !["#/veille", "#/pieces", "#/admin"].includes(location.hash));
   $("#main").onclick = null;  // chaque page pose son propre gestionnaire
   if (location.hash === "#/veille") return renderVeille();
   if (location.hash === "#/pieces") return renderPieces();
@@ -284,32 +305,122 @@ async function render() {
   renderProject();
 }
 
+// --- Tableau de bord : ce qui demande votre attention, tous projets confondus ----------
+const ICON = {
+  folder: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`,
+  clock: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
+  check: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>`,
+  search: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`,
+  plus: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
+};
+const dayBox = (iso) => {
+  const d = new Date(iso), days = Math.ceil((d - new Date()) / 86400000);
+  const cls = days < 0 ? "late" : days <= 3 ? "soon" : "";
+  return `<span class="when ${cls}" title="${esc(formatDate(iso))}"><b>${d.getDate()}</b>
+    <small>${d.toLocaleDateString("fr-FR", {month: "short"}).replace(".", "")}</small></span>`;
+};
+const relativeDay = (iso) => {
+  const days = Math.ceil((new Date(iso) - new Date()) / 86400000);
+  return days < 0 ? `en retard de ${-days} j` : days === 0 ? "aujourd'hui" : days === 1 ? "demain" : `dans ${days} jours`;
+};
+
 function renderHome() {
   state.project = null;
-  const hasProjects = state.projects.length > 0;
-  $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="empty">
-    <h1>${hasProjects ? "Choisis un projet" : "Bienvenue"}</h1>
-    <p>Un <b>projet</b> regroupe tous les documents d'un appel d'offres (RC, CPS, BPU, avenants…).
-       Les questions ne portent que sur les documents du projet ouvert.</p>
-    <button class="primary" data-new-project>+ Créer un projet</button>
-    <div class="steps">
-      <div><b>1. Crée un projet</b><span class="muted">Un par appel d'offres, que tu y répondes ou que tu le publies.</span></div>
-      <div><b>2. Ajoute les PDF</b><span class="muted">Glisse le dossier : texte et pages scannées sont lus et indexés.</span></div>
-      <div><b>3. Pose tes questions</b><span class="muted">Chaque réponse cite le document et la page, chiffres vérifiés.</span></div>
-    </div><div id="upcoming"></div></div></div>`;
-  if (hasProjects) renderUpcoming();
+  const day = new Date().toLocaleDateString("fr-FR", {weekday: "long", day: "numeric", month: "long", year: "numeric"});
+  const today = day.charAt(0).toUpperCase() + day.slice(1);  // « Mardi 8 décembre 2026 » : le mois reste en minuscule
+  const open = state.projects.filter((p) => !isClosed(p));
+  const left = (p) => { const d = nextDate(p); return d ? new Date(d) - new Date() : null; };
+  const soon = open.filter((p) => left(p) !== null && left(p) >= 0 && left(p) < 7 * 86400000);
+  const late = open.filter((p) => left(p) !== null && left(p) < 0);
+  const toValidate = open.reduce((n, p) => n + (p.pending_proposals || 0), 0);
+  const kpi = (icon, label, value, note, cls = "") =>
+    `<div class="kpi ${cls}"><span class="k-label">${icon}${label}</span>
+      <span class="k-value">${value}</span><span class="k-note">${note}</span></div>`;
+  const head = `<div class="dash-head"><div><p class="date">${esc(today)}</p><h1>Tableau de bord</h1>
+      <p>${open.length ? "Ce qui demande votre attention sur vos appels d'offres." : "Bienvenue sur Plico."}</p></div>
+      <button class="primary" data-new-project>${ICON.plus}Nouveau projet</button></div>`;
+
+  if (!state.projects.length) {
+    $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="dash">${head}
+      <section class="card"><div class="card-head"><h2>Premiers pas</h2></div>
+        <div class="onboard">
+          <div><span class="n">1</span><b>Créez un projet</b><span>Un projet par appel d'offres, que vous y répondiez ou que vous le publiiez.</span></div>
+          <div><span class="n">2</span><b>Ajoutez le dossier</b><span>Déposez les PDF (RC, CPS, BPU, avenants) : texte et pages scannées sont lus.</span></div>
+          <div><span class="n">3</span><b>Analysez et préparez</b><span>Fiche de synthèse, questions sourcées, checklist des pièces et échéancier.</span></div>
+        </div></section>
+      <section class="card"><div class="card-head"><h2>Veille des appels d'offres</h2><a href="#/veille">Configurer →</a></div>
+        <p class="card-empty">Présentez votre entreprise et choisissez vos pays : chaque matin, Plico vous signale les avis qui vous correspondent.</p></section>
+      </div></div>`;
+    return;
+  }
+
+  const projectRows = [...open].sort((a, b) => {
+    const da = nextDate(a), db = nextDate(b);
+    return (da ? new Date(da) : Infinity) - (db ? new Date(db) : Infinity);
+  }).slice(0, 8).map((p) => `<li><a class="row" href="#/p/${p.id}">${statusDot(p)}
+      <span class="main"><span class="title" style="display:block">${esc(p.name)}</span>
+        <span class="sub" style="display:block">${esc([ROLE_SHORT[p.role], STATUS_LABELS[p.status] || p.status, p.organization].filter(Boolean).join(" · "))}</span></span>
+      <span class="side">${p.pending_proposals ? `<span class="badge to-validate">À valider</span>` : ""}
+        <span class="badge" title="Documents">${p.document_count} doc.</span>${deadlineBadge(nextDate(p))}</span></a></li>`).join("");
+
+  $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="dash">${head}
+    <div class="kpis">
+      ${kpi(ICON.folder, "Projets en cours", open.length, `${state.projects.length - open.length} clos`)}
+      ${kpi(ICON.clock, "Échéances sous 7 jours", soon.length,
+            late.length ? `${late.length} date${late.length > 1 ? "s" : ""} dépassée${late.length > 1 ? "s" : ""}` : soon.length ? "à surveiller de près" : "rien d'urgent",
+            soon.length ? "alert" : "")}
+      ${kpi(ICON.check, "Propositions à valider", toValidate, toValidate ? "préparées par l'agent" : "tout est à jour", toValidate ? "todo" : "")}
+      <a class="kpi" href="#/veille" id="kpi-veille"><span class="k-label">${ICON.search}Avis de la veille</span>
+        <span class="k-value">…</span><span class="k-note">chargement</span></a>
+    </div>
+    <div class="dash-grid">
+      <div><section class="card"><div class="card-head"><h2>Projets en cours</h2>
+          <span class="muted" style="font-size:13px">par échéance</span></div>
+        ${open.length ? `<ul class="rows">${projectRows}</ul>`
+          : `<p class="card-empty">Aucun projet en cours. <button type="button" class="link" data-new-project>Créer un projet</button></p>`}</section></div>
+      <div><section class="card"><div class="card-head"><h2>Prochaines échéances</h2></div>
+          <div id="dash-upcoming"><p class="card-empty"><span class="spinner"></span>Chargement…</p></div></section>
+        <section class="card"><div class="card-head"><h2>Meilleurs avis de la veille</h2><a href="#/veille">Tout voir →</a></div>
+          <div id="dash-veille"><p class="card-empty"><span class="spinner"></span>Chargement…</p></div></section></div>
+    </div></div></div>`;
+  renderUpcoming();
+  renderDashVeille();
 }
 
-// Rappels : échéances en retard ou dans les 30 prochains jours, tous projets confondus.
+// Échéances du suivi : en retard ou dans les 30 prochains jours.
 async function renderUpcoming() {
   let items;
-  try { items = await api("/api/upcoming?days=30"); } catch { return; }  // l'accueil reste utilisable
-  const box = $("#upcoming");
-  if (!box || !items.length) return;
-  box.innerHTML = `<div class="upcoming panel"><h2>Échéances · 30 prochains jours</h2><ul class="task-list">
-    ${items.map((t) => `<li><span class="item-due">${esc(formatDue(t.due_at))}</span> ${dueBadge(t.due_at, false)}
-      <span class="item-label">${esc(t.label)}</span>
-      <a href="#/p/${t.project_id}/suivi">${esc(t.project_name)}</a></li>`).join("")}</ul></div>`;
+  try { items = await api("/api/upcoming?days=30"); } catch { items = null; }  // le tableau de bord reste utilisable
+  const box = $("#dash-upcoming");
+  if (!box) return;
+  if (!items) { box.innerHTML = `<p class="card-empty">Échéances indisponibles pour l'instant.</p>`; return; }
+  box.innerHTML = items.length ? `<ul class="rows">${items.slice(0, 6).map((t) => `<li>
+      <a class="row" href="#/p/${t.project_id}/suivi">${dayBox(t.due_at)}<span class="main">
+        <span class="title" style="display:block">${esc(t.label)}</span>
+        <span class="sub" style="display:block">${esc(t.project_name)} · ${esc(relativeDay(t.due_at))}</span></span></a></li>`).join("")}</ul>`
+    : `<p class="card-empty">Aucune échéance dans les 30 prochains jours. L'agent peut préparer l'échéancier
+       d'un dossier depuis l'onglet Suivi.</p>`;
+}
+
+async function renderDashVeille() {
+  let data;
+  try { data = await api("/api/veille"); } catch { data = null; }
+  const box = $("#dash-veille"), tile = $("#kpi-veille");
+  if (!box || !tile) return;
+  const fresh = data ? data.matches.filter((m) => !m.project_id) : [];
+  tile.querySelector(".k-value").textContent = data ? fresh.length : "?";
+  tile.querySelector(".k-note").textContent = !data ? "indisponible" : data.settings.enabled ? "à examiner" : "veille désactivée";
+  if (!data) { box.innerHTML = `<p class="card-empty">Veille indisponible pour l'instant.</p>`; return; }
+  if (!data.settings.enabled) {
+    box.innerHTML = `<p class="card-empty">La veille est désactivée. <a href="#/veille">Activez-la</a> pour recevoir chaque
+      matin les avis qui correspondent à votre entreprise.</p>`;
+    return;
+  }
+  box.innerHTML = fresh.length ? `<ul class="rows">${fresh.slice(0, 4).map((m) => `<li><a class="row" href="#/veille">
+      <span class="score ${scoreClass(m.score)}" title="Note sur 100">${m.score ?? "?"}</span><span class="main">
+        <span class="title" style="display:block">${esc(m.title)}</span>
+        <span class="sub" style="display:block">${esc([m.country, m.buyer, m.deadline && `limite ${new Date(m.deadline).toLocaleDateString("fr-FR")}`].filter(Boolean).join(" · "))}</span></span></a></li>`).join("")}</ul>`
+    : `<p class="card-empty">Aucun nouvel avis pour l'instant. La veille repasse chaque matin.</p>`;
 }
 
 function renderProject() {
@@ -454,7 +565,7 @@ function renderDocuments() {
   const docs = state.documents;
   $("#tab").innerHTML = `<div class="col wide">
     <div id="drop" tabindex="0" role="button">
-      <b>Glisse les PDF du dossier ici</b><br>ou clique pour les choisir (RC, CPS, BPU, avenants…)
+      <b>Glissez les PDF du dossier ici</b><br>ou cliquez pour les choisir (RC, CPS, BPU, avenants…)
     </div>
     <input id="file" type="file" accept="application/pdf,.pdf" multiple hidden>
     <ul class="uploads" id="uploads"></ul>
@@ -517,7 +628,7 @@ async function uploadFiles(files) {
     }
     if (file.size === 0) {  // téléchargement interrompu, fichier cloud non synchronisé…
       finishUpload(line, `<span class="err">✕ ${esc(file.name)} : le fichier est vide (0 octet). `
-        + `Retélécharge-le ou vérifie qu'il s'ouvre sur ton ordinateur.</span>`, true);
+        + `Téléchargez-le de nouveau ou vérifiez qu'il s'ouvre sur votre ordinateur.</span>`, true);
       continue;
     }
     const formData = new FormData();
@@ -852,7 +963,7 @@ function renderQuestions() {
   const docs = state.documents;
   if (!docs.length) {
     $("#tab").innerHTML = `<div class="col panel empty" style="padding:40px">
-      <p>Ajoute d'abord les documents de l'appel d'offres.</p>
+      <p>Ajoutez d'abord les documents de l'appel d'offres.</p>
       <a href="#/p/${state.project.id}/documents"><button class="primary">Ajouter des PDF</button></a></div>`;
     return;
   }
@@ -868,7 +979,7 @@ function renderQuestions() {
     </div>
     <div class="composer"><div class="col">
       <div class="input-row">
-        <textarea id="question" rows="1" placeholder="Pose une question sur le dossier…"></textarea>
+        <textarea id="question" rows="1" placeholder="Posez une question sur le dossier…"></textarea>
         <button type="button" class="narrow-only" id="opts" aria-label="Options" title="Options">⚙</button>
         <button id="go" class="primary" aria-label="Envoyer"><span class="wide-only">Envoyer</span><span class="narrow-only">➤</span></button>
       </div>
@@ -975,9 +1086,9 @@ function renderThread() {
   const thread = $("#thread");
   if (!state.messages.length) {
     thread.innerHTML = `<div class="panel">
-      <p style="margin-top:0">Pose une question sur le dossier. En mode <b>Agent</b>, l'assistant mène lui-même
+      <p style="margin-top:0">Posez une question sur le dossier. En mode <b>Agent</b>, l'assistant mène lui-même
       ses recherches (plusieurs si besoin, lecture de pages, calculs) et montre chaque étape. Il garde le fil
-      de la conversation : tu peux enchaîner avec « et pour le lot 2 ? » ou « détaille le deuxième point ».</p>
+      de la conversation : vous pouvez enchaîner avec « et pour le lot 2 ? » ou « détaille le deuxième point ».</p>
       <div class="examples">${examplesFor(state.project).map((q) =>
         `<button type="button">${esc(q)}</button>`).join("")}</div></div>`;
     thread.querySelectorAll(".examples button").forEach((b) => b.addEventListener("click", () => send(b.textContent)));
@@ -1045,15 +1156,15 @@ function itemMark(item) {
   return mark ? `<span class="mark ${mark[0]}" title="${esc(mark[2](item))}">${mark[1]}</span>` : "";
 }
 
-// Trois sortes de propositions, une même règle : rien n'est appliqué avant ton clic.
+// Trois sortes de propositions, une même règle : rien n'est appliqué avant votre clic.
 function proposalCard(snapshot) {
   const p = state.proposals[snapshot.id] || snapshot;  // statut à jour s'il est connu
   const status = p.status || "en_attente", pending = status === "en_attente";
   const kind = p.kind || "taches";
   const body = kind === "document" ? documentProposal(p, pending, status)
     : kind === "go_no_go" ? goNoGoProposal(p, pending, status) : tasksProposal(p, pending, status);
-  const subtitle = !pending ? "" : {document: " : rien n'est enregistré avant ta relecture",
-                                    go_no_go: " : c'est toi qui décides"}[kind] || " : rien n'est ajouté sans ton accord";
+  const subtitle = !pending ? "" : {document: " : rien n'est enregistré avant votre relecture",
+                                    go_no_go: " : c'est vous qui décidez"}[kind] || " : rien n'est ajouté sans votre accord";
   return `<div class="proposal ${status}" data-proposal="${p.id}" data-kind="${kind}">
     <div class="proposal-head"><b>${pending ? "À valider : " : ""}${esc(p.title)}</b>
       <span class="muted">Proposé par l'agent${subtitle}</span></div>
@@ -1073,7 +1184,7 @@ function tasksProposal(p, pending, status) {
   const footer = pending
     ? `<button class="primary" data-accept="${p.id}">Ajouter au suivi (<span class="n">${p.items.length}</span>)</button>
        <button data-reject="${p.id}">Refuser</button>
-       <span class="muted">Décoche ce que tu ne veux pas garder.</span>`
+       <span class="muted">Décochez ce que vous ne voulez pas garder.</span>`
     : status === "validee" ? `<span class="ok">✓ Validée : ${(p.accepted || []).length} élément(s) retenu(s)</span> ${suiviLink(p)}`
     : `<span class="muted">✕ Refusée : rien n'a été ajouté</span>`;
   return {html: `<ul>${items}</ul>`, footer};
@@ -1098,13 +1209,13 @@ function documentProposal(p, pending, status) {
       ${info ? `<div class="doc-info">${esc(info)}</div>` : ""}${sources}`,
     footer: `<button class="primary" data-accept="${p.id}">Enregistrer le document</button>
       <button data-reject="${p.id}">Refuser</button>
-      <span class="muted">Corrige le texte si besoin : c'est ta version qui est enregistrée. Les [n] sont retirés à l'export.</span>`,
+      <span class="muted">Corrigez le texte si besoin : c'est votre version qui est enregistrée. Les [n] sont retirés à l'export.</span>`,
   };
   const outcome = p.outcome || {};
   return {
     html: `<p class="doc-type muted">${esc(type)} · ${esc(it.content.slice(0, 160))}…</p>`,
     footer: status === "validee"
-      ? `<span class="ok">✓ Enregistré${outcome.edited ? " avec tes corrections" : ""}</span>
+      ? `<span class="ok">✓ Enregistré${outcome.edited ? " avec vos corrections" : ""}</span>
          ${outcome.draft_id ? `<a href="/api/drafts/${outcome.draft_id}/docx">Télécharger en Word ↓</a>` : ""} ${suiviLink(p)}`
       : `<span class="muted">✕ Refusé : rien n'a été enregistré</span>`,
   };
@@ -1125,12 +1236,12 @@ function goNoGoProposal(p, pending, status) {
       <th>Appréciation</th><th>Commentaire</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   const outcome = p.outcome || {};
   const footer = pending
-    ? `<input class="decision-note" maxlength="1000" placeholder="Ta raison (facultative)">
+    ? `<input class="decision-note" maxlength="1000" placeholder="Votre raison (facultative)">
        <button class="primary" data-accept="${p.id}" data-decision="go">Go : je réponds</button>
        <button class="danger" data-accept="${p.id}" data-decision="no_go">No-go : je ne réponds pas</button>
        <button data-reject="${p.id}">Ignorer</button>`
     : status === "validee"
-      ? `<span class="${outcome.decision === "go" ? "ok" : "err"}"><b>Ta décision : ${outcome.decision === "go" ? "Go, je réponds" : "No-go, je ne réponds pas"}</b></span>
+      ? `<span class="${outcome.decision === "go" ? "ok" : "err"}"><b>Votre décision : ${outcome.decision === "go" ? "Go, je réponds" : "No-go, je ne réponds pas"}</b></span>
          <span class="muted">${outcome.followed_recommendation ? "conforme à l'avis de l'agent" : "différente de l'avis de l'agent"}${outcome.note ? ` : « ${esc(outcome.note)} »` : ""}</span>`
       : `<span class="muted">Analyse ignorée : aucune décision prise</span>`;
   return {html, footer};
@@ -1198,7 +1309,7 @@ function dueBadge(iso, done) {
 }
 
 // --- Onglet Suivi : échéancier, pièces à fournir, tâches ---------------------------
-// Demandes toutes prêtes à l'agent, depuis l'onglet Suivi : il propose, tu valides.
+// Demandes toutes prêtes à l'agent, depuis l'onglet Suivi : il propose, vous validez.
 const AGENT_REQUESTS = {
   checklist: "Prépare la checklist des pièces à fournir et l'échéancier du dossier (date limite de dépôt, "
     + "visite des lieux, date limite des questions…), puis propose de les ajouter au suivi.",
@@ -1280,10 +1391,10 @@ async function renderSuivi() {
       ${tasks.length ? `<h2>Suivi du projet · ${done}/${tasks.length} fait</h2>
         <div class="progress"><span style="width:${Math.round(100 * done / tasks.length)}%"></span></div>
         ${section("echeance", "Échéancier", "par date")}
-        ${section("piece", "Pièces à fournir", "coche ce qui est prêt")}
+        ${section("piece", "Pièces à fournir", "cochez ce qui est prêt")}
         ${section("tache", "Autres tâches", "à faire")}`
-      : `<p style="margin-top:0">Le suivi est vide. L'agent peut lire le dossier et te <b>proposer</b> la checklist
-           des pièces et l'échéancier ; tu choisis ensuite ce que tu gardes.</p>`}
+      : `<p style="margin-top:0">Le suivi est vide. L'agent peut lire le dossier et vous <b>proposer</b> la checklist
+           des pièces et l'échéancier ; vous choisissez ensuite ce que vous gardez.</p>`}
       ${drafts.length ? `<section class="suivi-section"><h3>Documents rédigés <span class="muted">${drafts.length} · à relire avant envoi</span></h3>
         <ul class="task-list draft-list">${drafts.map(draftRow).join("")}</ul></section>` : ""}
       <div class="suivi-actions">
@@ -1326,7 +1437,7 @@ async function renderSuivi() {
     const t = e.target.closest?.("button") || e.target, data = t.dataset || {};
     if (data.ask === "document" && $("#doc-choice").value === "courrier") {  // l'agent doit savoir de quoi parler
       const subject = $("#doc-subject").value.trim();
-      if (!subject) { $("#doc-subject").focus(); return showError("Indique l'objet du courrier à rédiger."); }
+      if (!subject) { $("#doc-subject").focus(); return showError("Indiquez l'objet du courrier à rédiger."); }
       return askAgent(AGENT_REQUESTS.courrier + subject);
     }
     if (data.ask) return askAgent(AGENT_REQUESTS[data.ask === "document" ? $("#doc-choice").value : data.ask]);
@@ -1410,7 +1521,7 @@ async function send(text) {
     if (r.proposals?.length) refreshProjectCounts();  // badge « à valider » de l'onglet Suivi
   } catch (error) {
     turn.querySelector(".pending").outerHTML = `<div class="error-box">${esc(error.message)}<br>`
-      + `<span class="muted">Cette question n'a pas été enregistrée : tu peux la renvoyer.</span></div>`;
+      + `<span class="muted">Cette question n'a pas été enregistrée : vous pouvez la renvoyer.</span></div>`;
     if ($("#question") && !$("#question").value) { $("#question").value = query; autoGrow($("#question")); }
   } finally {
     clearInterval(timer);
@@ -1449,7 +1560,7 @@ const FACT_LABELS = {
   other: (c) => `Attention : absent de la source citée [${c.cited.join("][")}], `
     + `mais présent dans [${c.found_in.join("][")}]. La citation est peut-être fausse.`,
   uncited: (c) => `Phrase sans citation. Valeur présente dans [${c.found_in.join("][")}].`,
-  missing: () => "Introuvable dans les passages envoyés au modèle : vérifie dans le PDF.",
+  missing: () => "Introuvable dans les passages envoyés au modèle : vérifiez dans le PDF.",
 };
 
 function renderAnswer(text, sourceCount, checks) {
@@ -1527,8 +1638,8 @@ async function renderPieces() {
       <a class="item-src" href="/api/company-documents/${d.id}/file">Ouvrir ↓</a>
       <button class="remove" data-delete-piece="${d.id}" title="Supprimer" aria-label="Supprimer">✕</button></li>`;
   $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col">
-    ${pageHead("Mes pièces", `Les documents permanents de ton entreprise, déposés une fois et réutilisés
-      dans le dossier de chaque appel d'offres. Indique leur date de délivrance : Plico vérifie qu'ils seront encore
+    ${pageHead("Mes pièces", `Les documents permanents de votre entreprise, déposés une fois et réutilisés
+      dans le dossier de chaque appel d'offres. Indiquez leur date de délivrance : Plico vérifie qu'ils seront encore
       valables à la date limite de dépôt (« datant de moins de 3 mois »…).`)}
     <form class="panel" id="piece-form">
       <h2>Ajouter une pièce</h2>
@@ -1625,13 +1736,13 @@ async function renderDossier() {
         ${project.role === "soumissionnaire" && !data.submitted_at ? `<button class="primary" id="dossier-deposit">Marquer comme déposé</button>` : ""}
         <span class="muted" id="dossier-status"></span>
       </div>
-      <p class="muted" style="font-size:12.5px;margin:8px 0 0">Plico prépare ; tu signes, cachettes et déposes. Pense aux originaux
-        ou copies certifiées, au nombre d'exemplaires et au mode de dépôt exigés. Tes pièces permanentes se gèrent dans
+      <p class="muted" style="font-size:12.5px;margin:8px 0 0">Plico prépare ; vous signez, cachetez et déposez. Pensez aux originaux
+        ou copies certifiées, au nombre d'exemplaires et au mode de dépôt exigés. Vos pièces permanentes se gèrent dans
         <a href="#/pieces">Mes pièces</a>.</p>
     </div>
     ${data.pieces.length ? `<div class="table-scroll"><table class="gonogo"><thead><tr><th>N°</th><th>Pièce exigée</th>
       <th>Documents fournis</th><th>Nombre</th><th>État</th></tr></thead><tbody>${rows}</tbody></table></div>`
-      : `<p class="muted">Aucune pièce dans la checklist : fais-la préparer dans l'onglet <a href="#/p/${projectId}/suivi">Suivi</a>.</p>`}
+      : `<p class="muted">Aucune pièce dans la checklist : faites-la préparer dans l'onglet <a href="#/p/${projectId}/suivi">Suivi</a>.</p>`}
   </div>`;
   const call = async (path, options) => {
     try { await api(path, options); } catch (error) { showError(error.message); }
@@ -1671,7 +1782,7 @@ async function renderDossier() {
     if (e.target.id === "dossier-deposit") {
       const warning = (await api(`/api/projects/${projectId}/dossier`)).ready ? ""
         : "\n\nAttention : le dossier n'est pas prêt.";
-      if (!confirm(`Confirmer que tu as déposé ton offre ? Le projet passera au statut « Soumis ».${warning}`)) return;
+      if (!confirm(`Confirmez-vous avoir déposé votre offre ? Le projet passera au statut « Soumis ».${warning}`)) return;
       try { state.project = await api(`/api/projects/${projectId}/deposit`, {method: "POST"}); }
       catch (error) { return showError(error.message); }
       await loadProjects();
@@ -1727,7 +1838,7 @@ async function createFromNotice(button) {
       rerenderProject();
     }
     await runFiche(projectId);
-    showNotice("Avis importé et fiche de synthèse prête : vérifie-la, puis obtiens le dossier complet (DAO).");
+    showNotice("Avis importé et fiche de synthèse prête : vérifiez-la, puis obtenez le dossier complet (DAO).");
   } catch (error) { showError(`Import de l'avis : ${error.message}`); }
 }
 
@@ -1747,11 +1858,11 @@ async function renderVeille() {
     + (src.last_error ? ` · <span class="err">erreur : ${esc(src.last_error)}</span>` : "") + `</li>`).join("");
   $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col">
     ${pageHead("Veille des appels d'offres", `Chaque matin, Plico lit les avis publiés (Banque mondiale ; Quotidien des
-      marchés publics du Burkina ; tes alertes e-mail) et note ceux de tes pays selon « Mon entreprise ». La note est un
-      avis : c'est toi qui décides.`)}
+      marchés publics du Burkina ; vos alertes e-mail) et note ceux de vos pays selon « Mon entreprise ». La note est un
+      avis : c'est vous qui décidez.`)}
     <details class="panel veille-settings" ${s.enabled ? "" : "open"}>
       <summary style="margin:0"><b>Réglages</b> <span class="muted">· ${s.enabled ? `active, ${s.countries.length || "tous les"} pays` : "désactivée"}</span></summary>
-      ${data.has_profile ? "" : `<p class="warn" style="font-size:13.5px">Présente d'abord ton entreprise dans « Mon entreprise » :
+      ${data.has_profile ? "" : `<p class="warn" style="font-size:13.5px">Présentez d'abord votre entreprise dans « Mon entreprise » :
         c'est sur ce texte (activités, références) que se fait le tri.</p>`}
       <label class="check-row" style="margin-top:10px"><input type="checkbox" id="watch-enabled" ${s.enabled ? "checked" : ""}>
         Activer la veille du matin</label>
@@ -1760,21 +1871,21 @@ async function renderVeille() {
         ${data.email_enabled ? "" : `<span class="muted">(envoi d'e-mails pas encore configuré sur ce serveur)</span>`}</label>
       <p class="muted" style="font-size:13px;margin:10px 0 0">Pays visés (aucun coché : tous) :</p>
       <div class="country-grid">${data.countries.map((c) => `<label><input type="checkbox" value="${esc(c)}" ${chosen.has(c) ? "checked" : ""}>${esc(c)}</label>`).join("")}</div>
-      <label class="field"><span>Mots-clés <span class="muted">(facultatif, en plus de ta présentation)</span></span>
+      <label class="field"><span>Mots-clés <span class="muted">(facultatif, en plus de votre présentation)</span></span>
         <input id="watch-keywords" maxlength="1000" value="${esc(s.keywords || "")}" placeholder="maintenance informatique, réseaux, fourniture de matériel…"></label>
       <div class="dialog-actions" style="justify-content:flex-start"><button class="primary" id="watch-save">Enregistrer</button></div>
     </details>
     <details class="panel" style="margin-top:12px" id="alerts-box">
       <summary style="margin:0"><b>Alertes e-mail des portails</b> <span class="muted">· pour les portails qui n'ouvrent pas
         leurs données (Maroc, Sénégal, Côte d'Ivoire…) : ils envoient des alertes à leurs abonnés</span></summary>
-      ${data.alerts.address ? `<p style="font-size:13.5px">Ton adresse d'alertes : <code id="alert-address">${esc(data.alerts.address)}</code>
+      ${data.alerts.address ? `<p style="font-size:13.5px">Votre adresse d'alertes : <code id="alert-address">${esc(data.alerts.address)}</code>
           <button type="button" class="compact" id="alert-copy">Copier</button>
           <button type="button" class="link" id="alert-renew">Nouvelle adresse</button><br>
-          <span class="muted">Abonne-la aux alertes des portails, ou fais suivre automatiquement tes alertes vers elle.
-          Les avis reçus ne sont visibles que de toi.</span></p>`
+          <span class="muted">Abonnez-la aux alertes des portails, ou faites suivre automatiquement vos alertes vers elle.
+          Les avis reçus ne sont visibles que par vous.</span></p>`
         : `<p class="muted" style="font-size:13px">La relève automatique d'une boîte d'alertes n'est pas encore configurée sur
-          ce serveur. En attendant, colle ici une alerte reçue dans ta messagerie.</p>`}
-      <textarea id="alert-text" rows="5" placeholder="Colle ici le texte d'une alerte (ou le message complet, avec ses en-têtes)"></textarea>
+          ce serveur. En attendant, collez ici une alerte reçue dans votre messagerie.</p>`}
+      <textarea id="alert-text" rows="5" placeholder="Collez ici le texte d'une alerte (ou le message complet, avec ses en-têtes)"></textarea>
       <div class="suivi-actions"><button id="alert-paste">Analyser l'alerte</button>
         <label class="muted" style="font-size:13px">ou un fichier .eml : <input type="file" id="alert-file" accept=".eml,message/rfc822"></label>
         <span class="muted" id="alert-status"></span></div>
@@ -1787,7 +1898,7 @@ async function renderVeille() {
     ${good.length ? good.map(noticeCard).join("")
       : `<div class="panel" style="margin-top:12px"><p class="muted" style="margin:0">${s.enabled
           ? "Aucun avis ouvert ne correspond pour l'instant. La veille repasse chaque matin."
-          : "Active la veille pour recevoir chaque matin les avis qui correspondent à ton entreprise."}</p></div>`}
+          : "Activez la veille pour recevoir chaque matin les avis qui correspondent à votre entreprise."}</p></div>`}
     ${weak.length ? `<details style="margin-top:12px"><summary>${weak.length} avis peu pertinents (note < 40)</summary>
       ${weak.map(noticeCard).join("")}</details>` : ""}
     ${sources ? `<h2 style="margin-top:22px">Sources</h2><ul class="source-list">${sources}</ul>` : ""}
@@ -1820,7 +1931,7 @@ async function renderVeille() {
   };
   $("#alert-paste").addEventListener("click", () => {
     const text = $("#alert-text").value.trim();
-    if (text.length < 20) return showError("Colle d'abord le texte d'une alerte.");
+    if (text.length < 20) return showError("Collez d'abord le texte d'une alerte.");
     analyse(["/api/veille/alerts", {method: "POST", json: {text}}]);
   });
   $("#alert-file").addEventListener("change", (e) => {
@@ -1832,7 +1943,7 @@ async function renderVeille() {
   $("#alert-copy")?.addEventListener("click", () =>
     navigator.clipboard?.writeText($("#alert-address").textContent).then(() => showNotice("Adresse copiée.")));
   $("#alert-renew")?.addEventListener("click", async () => {
-    if (!confirm("Créer une nouvelle adresse ? L'ancienne ne recevra plus rien : pense à mettre à jour tes abonnements.")) return;
+    if (!confirm("Créer une nouvelle adresse ? L'ancienne ne recevra plus rien : pensez à mettre à jour vos abonnements.")) return;
     try { await api("/api/veille/alerts/address", {method: "POST"}); } catch (error) { return showError(error.message); }
     renderVeille();
   });
@@ -1860,9 +1971,9 @@ const AUTH_MODES = {
   login: {submit: "Se connecter", password: "Mot de passe"},
   signup: {submit: "Créer mon compte", password: "Mot de passe"},
   forgot: {submit: "Recevoir un lien", title: "Mot de passe oublié",
-           help: "Indique l'adresse de ton compte : tu recevras un lien pour choisir un nouveau mot de passe."},
+           help: "Indiquez l'adresse de votre compte : vous recevrez un lien pour choisir un nouveau mot de passe."},
   reset: {submit: "Choisir ce mot de passe", password: "Nouveau mot de passe", title: "Nouveau mot de passe",
-          help: "Choisis ton nouveau mot de passe. Tu seras connecté, et tes autres appareils déconnectés."},
+          help: "Choisissez votre nouveau mot de passe. Vous serez connecté, et vos autres appareils déconnectés."},
 };
 
 function setAuthMode(mode) {
@@ -1916,7 +2027,7 @@ $("#auth-form").addEventListener("submit", async (e) => {
     await api(path, {method: "POST", json: body});
     if (authMode === "forgot") {  // même réponse que l'adresse ait un compte ou non
       $("#auth-notice").textContent = `Si un compte existe pour ${data.email}, un e-mail avec un lien vient de `
-        + "partir. Il est valable 1 heure. Pense à regarder dans les indésirables.";
+        + "partir. Il est valable 1 heure. Pensez à regarder dans les indésirables.";
       $("#auth-notice").hidden = false;
       $("#auth-submit").hidden = true;
       return;
@@ -1925,7 +2036,7 @@ $("#auth-form").addEventListener("submit", async (e) => {
     if (authMode === "reset") {
       resetToken = null;
       history.replaceState(null, "", location.pathname);  // le lien ne sert qu'une fois : on l'efface
-      showNotice("Mot de passe changé : tu es connecté.");
+      showNotice("Mot de passe changé : vous êtes connecté.");
       setAuthMode("login");
     }
     $("#auth").hidden = true;
@@ -1938,10 +2049,14 @@ $("#auth-form").addEventListener("submit", async (e) => {
 
 function renderAccountBox() {
   const me = state.me;
-  $("#account-box").innerHTML = me ? `<div class="who-row">
-      <span class="who" title="${esc(me.email)}">${esc(me.email)}${me.is_admin ? " · admin" : ""}</span>
-      <button type="button" class="link" id="logout" title="Se déconnecter">Déconnexion</button></div>
-    <div class="account-actions"><button type="button" id="open-account">Mon compte</button></div>
+  const initials = me ? me.email.split("@")[0].split(/[._-]+/).filter(Boolean).slice(0, 2)
+    .map((part) => part[0].toUpperCase()).join("") || "?" : "";
+  $("#account-box").innerHTML = me ? `<div class="account-row">
+      <button type="button" class="user-chip" id="open-account" title="Mon compte : utilisation, mot de passe, appareils, données">
+        <span class="avatar" aria-hidden="true">${esc(initials)}</span>
+        <span class="who"><b>${esc(me.email)}</b><small>${me.is_admin ? "Administrateur · " : ""}Mon compte</small></span></button>
+      <button type="button" class="icon-btn" id="logout" title="Se déconnecter" aria-label="Se déconnecter">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/></svg></button></div>
     <div class="legal-links"><a href="/legal/conditions" target="_blank" rel="noopener">Conditions</a>
       <a href="/legal/confidentialite" target="_blank" rel="noopener">Confidentialité</a></div>` : "";
   $("#nav-admin").hidden = !me?.is_admin;
@@ -2005,7 +2120,7 @@ $("#session-list").addEventListener("click", async (e) => {
   renderSessions();
 });
 $("#sessions-close-others").addEventListener("click", async () => {
-  if (!confirm("Déconnecter tous tes autres appareils ? Tu restes connecté ici.")) return;
+  if (!confirm("Déconnecter tous vos autres appareils ? Vous restez connecté ici.")) return;
   try {
     const result = await api("/api/me/sessions/close-others", {method: "POST"});
     showNotice(`${result.closed} appareil(s) déconnecté(s).`);
@@ -2031,7 +2146,7 @@ function renderAiKey(me) {
   $("#ai-key-form").hidden = !me.ai_key_enabled;
   $("#ai-key-delete")?.addEventListener("click", async () => {
     try { await api("/api/me/ai-key", {method: "DELETE"}); } catch (error) { return showError(error.message); }
-    showNotice("Clé retirée : tes requêtes repassent par Plico, avec le quota.");
+    showNotice("Clé retirée : vos requêtes repassent par Plico, avec le quota.");
     openAccount();
   });
   if (key) $("#ai-key-box").open = true;
@@ -2044,7 +2159,7 @@ $("#ai-key-save").addEventListener("click", async (e) => {
     await api("/api/me/ai-key", {method: "PUT", json: {provider: form.elements.ai_provider.value,
       model: form.elements.ai_model.value, api_key: form.elements.ai_key.value}});
     form.elements.ai_key.value = form.elements.ai_model.value = "";
-    showNotice("Clé vérifiée et enregistrée : tes requêtes passent maintenant par elle.");
+    showNotice("Clé vérifiée et enregistrée : vos requêtes passent maintenant par elle.");
     openAccount();
   } catch (error) { showError(error.message); }
   finally { e.target.disabled = false; e.target.textContent = "Vérifier et enregistrer"; }
@@ -2059,12 +2174,12 @@ $("#password-save").addEventListener("click", async () => {
   try {
     await api("/api/me/password", {method: "POST", json: {current: form.elements.current.value, new: form.elements.new.value}});
     form.elements.current.value = form.elements.new.value = "";
-    showNotice("Mot de passe changé. Tes autres appareils sont déconnectés.");
+    showNotice("Mot de passe changé. Vos autres appareils sont déconnectés.");
   } catch (error) { showError(error.message); }
 });
 $("#account-delete").addEventListener("click", async () => {
   const form = $("#account-dialog form");
-  if (!confirm("Supprimer définitivement ton compte et toutes ses données ? C'est irréversible.")) return;
+  if (!confirm("Supprimer définitivement votre compte et toutes ses données ? C'est irréversible.")) return;
   try {
     const result = await api("/api/me", {method: "DELETE", json: {password: form.elements.delete_password.value}});
     $("#account-dialog").close();
@@ -2094,7 +2209,7 @@ async function renderAdmin() {
         ${u.has_own_key ? `<span class="badge" title="Utilise sa propre clé d'IA">clé perso</span>` : ""}
         <div class="muted" style="font-size:12px">créé le ${esc(shortDate(u.created_at))} · dernière connexion : ${esc(shortDateTime(u.last_login_at))}</div></td>
       <td data-label="Projets">${u.projects}</td><td data-label="Pages">${u.pages}</td><td data-label="IA auj.">${u.ia_today}</td><td data-label="Sessions">${u.sessions}</td>
-      <td><div class="actions">${u.id === state.me.id ? `<span class="muted" style="font-size:12px">toi</span>` : `
+      <td><div class="actions">${u.id === state.me.id ? `<span class="muted" style="font-size:12px">vous</span>` : `
         <button type="button" class="compact" data-reset-link="${u.id}">Lien de mot de passe</button>
         ${u.disabled_at ? `<button type="button" class="compact" data-enable="${u.id}">Réactiver</button>`
           : `<button type="button" class="compact danger" data-disable="${u.id}" data-email="${esc(u.email)}">Désactiver</button>`}`}
@@ -2127,7 +2242,7 @@ async function renderAdmin() {
         le ${esc(shortDate(r.handled_at))}</span></li>`;
   const active = users.filter((u) => !u.disabled_at).length;
   $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col wide">
-    ${pageHead("Administration", `${users.length} compte(s), dont ${active} actif(s). Tu vois l'activité des comptes,
+    ${pageHead("Administration", `${users.length} compte(s), dont ${active} actif(s). Vous voyez l'activité des comptes,
       jamais le contenu de leurs projets.`)}
     <section class="panel">
       <h2>Demandes d'accès${pending.length ? ` <span class="badge admin">${pending.length} à traiter</span>` : ""}</h2>
@@ -2150,7 +2265,7 @@ async function renderAdmin() {
     <section class="panel section-gap">
       <h2>Invitations</h2>
       <p class="muted" style="margin:0;font-size:13px">Un code par personne, à usage unique, valable 14 jours.
-        Il n'est affiché qu'une fois : copie-le et envoie-le.</p>
+        Il n'est affiché qu'une fois : copiez-le et envoyez-le.</p>
       <div class="field-row">
         <input id="invite-note" maxlength="200" placeholder="Pour qui ? (ex. : Cabinet Alami)">
         <button type="button" class="primary" id="invite-create">Créer un code</button>
@@ -2202,7 +2317,7 @@ async function renderAdmin() {
       }
       if (data.disable) {
         if (!confirm(`Désactiver le compte ${data.email} ? Il sera déconnecté partout et ne pourra plus se connecter. `
-          + "Ses données sont gardées : tu pourras le réactiver.")) return;
+          + "Ses données sont gardées : vous pourrez le réactiver.")) return;
         await api(`/api/admin/users/${data.disable}/disable`, {method: "POST"});
         showNotice("Compte désactivé.");
         return renderAdmin();

@@ -275,7 +275,7 @@ def decide_proposal(connection: psycopg.Connection, proposal_id: int, accept: bo
             count = len(proposal["items"])
             positions = list(range(count)) if positions is None else sorted(set(positions))
             if not positions or any(not 0 <= p < count for p in positions):
-                raise AppError("Choisis au moins un élément de la proposition.", 422)
+                raise AppError("Choisissez au moins un élément de la proposition.", 422)
             rows = cursor.execute("SELECT kind, label FROM tasks WHERE project_id = %s",
                                   (proposal["project_id"],)).fetchall()
             existing = {_key(row["kind"], row["label"]) for row in rows}
@@ -323,7 +323,7 @@ def _record_decision(cursor, proposal: dict, decision: str | None, note: str | N
 
     Un no-go passe le projet en « Abandonné » (statut d'un soumissionnaire)."""
     if decision not in DECISIONS:
-        raise AppError("Choisis Go ou No-go.", 422)
+        raise AppError("Choisissez Go ou No-go.", 422)
     if decision == "no_go":
         cursor.execute("UPDATE projects SET status = 'abandonne', updated_at = now() "
                        "WHERE id = %s AND role = 'soumissionnaire'", (proposal["project_id"],))

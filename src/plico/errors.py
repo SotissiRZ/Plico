@@ -41,7 +41,7 @@ def explain(error: Exception) -> AppError | None:
         return error
     if isinstance(error, psycopg.OperationalError):
         return ServiceUnavailable(
-            "La base de données ne répond pas. Vérifie qu'elle est lancée "
+            "La base de données ne répond pas. Vérifiez qu'elle est lancée "
             "(docker compose up -d)."
         )
     if isinstance(error, ProviderError):
@@ -49,19 +49,19 @@ def explain(error: Exception) -> AppError | None:
         if isinstance(error, QuotaError):
             if error.retry_after and error.retry_after > DAILY_QUOTA_SECONDS:
                 return ServiceUnavailable(
-                    f"{who} a atteint son quota pour aujourd'hui. Réessaie plus tard, "
-                    "ou passe à un forfait supérieur ou à un autre fournisseur dans .env."
+                    f"{who} a atteint son quota pour aujourd'hui. Réessayez plus tard, "
+                    "ou passez à un forfait supérieur ou à un autre fournisseur dans .env."
                 )
             return ServiceUnavailable(
-                f"{who} a atteint son quota. Attends une minute avant de réessayer, "
-                "ou vérifie les limites de ton compte."
+                f"{who} a atteint son quota. Attendez une minute avant de réessayer, "
+                "ou vérifiez les limites de votre compte."
             )
         if isinstance(error, TemporaryError):
             return ServiceUnavailable(
-                f"{who} est surchargé ou injoignable ({error}). Réessaie dans quelques instants."
+                f"{who} est surchargé ou injoignable ({error}). Réessayez dans quelques instants."
             )
         if isinstance(error, AuthError):
-            return AppError(f"{who} refuse la clé API : vérifie la clé dans le fichier .env.", 502)
+            return AppError(f"{who} refuse la clé API : vérifiez la clé dans le fichier .env.", 502)
         if isinstance(error, RequestError):
             return AppError(f"{who} a refusé la requête : {error}", 502)
     return None

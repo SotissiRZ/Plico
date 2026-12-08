@@ -94,7 +94,7 @@ def validate_credentials(email: str, password: str) -> str:
         raise AppError(f"Mot de passe trop long ({MAX_PASSWORD_CHARS} caractères au plus).", 422)
     lowered = password.lower()
     if lowered in COMMON_PASSWORDS or lowered == email.split("@")[0] or len(set(password)) < 4:
-        raise AppError("Ce mot de passe est trop facile à deviner : choisis-en un autre (une phrase, par exemple).", 422)
+        raise AppError("Ce mot de passe est trop facile à deviner : choisissez-en un autre (une phrase, par exemple).", 422)
     return email
 
 
@@ -185,7 +185,7 @@ def create_user(connection: psycopg.Connection, email: str, password: str, is_ad
                 (email, hash_password(password), is_admin)).fetchone()
     except psycopg.errors.UniqueViolation as error:
         connection.rollback()
-        raise AppError("Un compte existe déjà avec cette adresse : connecte-toi.", 409) from error
+        raise AppError("Un compte existe déjà avec cette adresse : connectez-vous.", 409) from error
     connection.commit()
     return user
 
@@ -220,7 +220,7 @@ class LoginThrottle:
             recent = [t for t in self.failures.get(email, []) if time.monotonic() - t < FAILURE_WINDOW_SECONDS]
             self.failures[email] = recent
         if len(recent) >= MAX_FAILURES:
-            raise AppError("Trop de tentatives de connexion : réessaie dans 15 minutes.", 429)
+            raise AppError("Trop de tentatives de connexion : réessayez dans 15 minutes.", 429)
 
     def fail(self, email: str) -> None:
         with self.lock:
@@ -244,7 +244,7 @@ def authenticate(connection: psycopg.Connection, email: str, password: str, thro
         raise AppError("E-mail ou mot de passe incorrect.", 401)  # sans dire lequel des deux
     if row[2] is not None:  # désactivé par l'administrateur : seulement après le bon mot de passe
         audit(connection, "connexion_refusee", row[0], detail="compte désactivé", ip=ip)
-        raise AppError("Ce compte est désactivé. Contacte l'administrateur de Plico.", 403)
+        raise AppError("Ce compte est désactivé. Contactez l'administrateur de Plico.", 403)
     throttle.success(email)
     connection.execute("UPDATE users SET last_login_at = now() WHERE id = %s", (row[0],))
     connection.commit()
@@ -359,7 +359,7 @@ def reset_password(connection: psycopg.Connection, token: str, new_password: str
         email, disabled_at = connection.execute("SELECT email, disabled_at FROM users WHERE id = %s",
                                                 (row[0],)).fetchone()
         if disabled_at:  # rien n'est changé, et le lien reste utilisable si le compte est réactivé
-            raise AppError("Ce compte est désactivé. Contacte l'administrateur de Plico.", 403)
+            raise AppError("Ce compte est désactivé. Contactez l'administrateur de Plico.", 403)
         validate_credentials(email, new_password)
         connection.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(new_password), row[0]))
         connection.execute("UPDATE password_resets SET used_at = now() WHERE token_hash = %s", (_token_hash(token.strip()),))
@@ -427,7 +427,7 @@ def sign_up(connection: psycopg.Connection, email: str, password: str, code: str
     """Inscription : le code d'invitation est consommé dans la même transaction que la création."""
     validate_credentials(email, password)
     if not accept_terms:
-        raise AppError("Accepte les conditions d'utilisation et la politique de confidentialité pour créer ton compte.", 422)
+        raise AppError("Acceptez les conditions d'utilisation et la politique de confidentialité pour créer votre compte.", 422)
     invalid = AppError("Code d'invitation invalide, déjà utilisé ou expiré.", 403)
     with connection.transaction():
         row = connection.execute(
@@ -436,7 +436,7 @@ def sign_up(connection: psycopg.Connection, email: str, password: str, code: str
         if row is None:
             raise invalid
         if find_user(connection, email):
-            raise AppError("Un compte existe déjà avec cette adresse : connecte-toi.", 409)
+            raise AppError("Un compte existe déjà avec cette adresse : connectez-vous.", 409)
         with connection.cursor(row_factory=dict_row) as cursor:
             user = cursor.execute(
                 f"INSERT INTO users (email, password_hash, terms_accepted_at) VALUES (%s, %s, now()) "
@@ -505,7 +505,7 @@ def list_users(connection: psycopg.Connection) -> list[dict]:
 def set_disabled(connection: psycopg.Connection, user_id: int, disabled: bool, actor: dict, ip: str | None = None) -> dict:
     """Désactive (toutes ses sessions fermées, plus de connexion possible) ou réactive un compte."""
     if user_id == actor["id"]:
-        raise AppError("Tu ne peux pas désactiver ton propre compte.", 422)
+        raise AppError("Vous ne pouvez pas désactiver votre propre compte.", 422)
     target = get_user(connection, user_id)
     if target is None:
         raise AppError("Compte introuvable.", 404)

@@ -118,9 +118,9 @@ class S3Storage:
             code = error.response.get("Error", {}).get("Code", "")
             if code in ("NoSuchKey", "404", "NotFound"):
                 raise FileNotFoundError(code) from error
-            raise ServiceUnavailable("Le stockage des fichiers ne répond pas : réessaie dans quelques minutes.") from error
+            raise ServiceUnavailable("Le stockage des fichiers ne répond pas : réessayez dans quelques minutes.") from error
         except BotoCoreError as error:
-            raise ServiceUnavailable("Le stockage des fichiers ne répond pas : réessaie dans quelques minutes.") from error
+            raise ServiceUnavailable("Le stockage des fichiers ne répond pas : réessayez dans quelques minutes.") from error
 
     def write(self, key: str, data: bytes) -> None:
         with self._errors():

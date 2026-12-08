@@ -234,7 +234,7 @@ def _unexpected(error: Exception) -> str:
     reference = uuid.uuid4().hex[:8]
     log.error("Erreur inattendue [%s]", reference, exc_info=error)
     return (f"Erreur inattendue du serveur (référence {reference}). "
-            "Réessaie ; si elle persiste, le détail est dans le journal du serveur.")
+            "Réessayez ; si elle persiste, le détail est dans le journal du serveur.")
 
 
 def jsonable(row: dict) -> dict:
@@ -318,14 +318,14 @@ def create_app(
     throttle = accounts.LoginThrottle()
     limits = settings.limits
     # Freins contre les robots : par adresse IP, sur les routes publiques sensibles, et en général.
-    login_limit = accounts.RateLimiter(30, 900, "Trop de tentatives de connexion depuis cette adresse : réessaie dans 15 minutes.")
-    signup_limit = accounts.RateLimiter(10, 3600, "Trop d'inscriptions depuis cette adresse : réessaie dans une heure.")
-    forgot_limit = accounts.RateLimiter(5, 3600, "Trop de demandes depuis cette adresse : réessaie dans une heure.")
-    reset_limit = accounts.RateLimiter(10, 3600, "Trop d'essais depuis cette adresse : réessaie dans une heure.")
+    login_limit = accounts.RateLimiter(30, 900, "Trop de tentatives de connexion depuis cette adresse : réessayez dans 15 minutes.")
+    signup_limit = accounts.RateLimiter(10, 3600, "Trop d'inscriptions depuis cette adresse : réessayez dans une heure.")
+    forgot_limit = accounts.RateLimiter(5, 3600, "Trop de demandes depuis cette adresse : réessayez dans une heure.")
+    reset_limit = accounts.RateLimiter(10, 3600, "Trop d'essais depuis cette adresse : réessayez dans une heure.")
     request_limit = accounts.RateLimiter(5, 3600, "Trop de demandes depuis cette adresse : réessayez dans une heure.")
     email_enabled = bool(settings.brevo_api_key or settings.smtp_host)
     https_only = settings.secure_cookies or settings.public_url.startswith("https://")
-    global_limit = accounts.RateLimiter(1500, 300, "Trop de requêtes : patiente quelques minutes.")
+    global_limit = accounts.RateLimiter(1500, 300, "Trop de requêtes : patientez quelques minutes.")
 
     def client_ip(request: Request) -> str | None:
         # Derrière Caddy (--proxy), uvicorn remplace l'adresse par celle du visiteur (X-Forwarded-For).
@@ -334,7 +334,7 @@ def create_app(
     def current_user(request: Request, connection=Depends(db)) -> dict:
         user = accounts.session_user(connection, request.cookies.get(SESSION_COOKIE))
         if user is None:
-            raise accounts.AuthRequired("Connecte-toi pour continuer.")
+            raise accounts.AuthRequired("Connectez-vous pour continuer.")
         return user
 
     def admin_user(user=Depends(current_user)) -> dict:
@@ -419,9 +419,9 @@ def create_app(
     for error_class in (AppError, psycopg.OperationalError, ProviderError):
         app.add_exception_handler(error_class, known_error)
 
-    GENERIC_HTTP = {400: "Requête invalide.", 401: "Connecte-toi pour continuer.", 403: "Accès refusé.",
+    GENERIC_HTTP = {400: "Requête invalide.", 401: "Connectez-vous pour continuer.", 403: "Accès refusé.",
                     404: "Introuvable.", 405: "Action non permise ici.", 413: "Requête trop volumineuse.",
-                    429: "Trop de requêtes : patiente quelques minutes."}
+                    429: "Trop de requêtes : patientez quelques minutes."}
 
     @app.exception_handler(StarletteHTTPException)
     def http_error(_request: Request, error: StarletteHTTPException) -> JSONResponse:
@@ -713,7 +713,7 @@ def create_app(
             raise HTTPException(404, "Compte introuvable")
         found = accounts.request_password_reset(connection, target["email"])
         if found is None:
-            raise AppError("Trop de liens demandés pour ce compte dans l'heure : réessaie plus tard.", 429)
+            raise AppError("Trop de liens demandés pour ce compte dans l'heure : réessayez plus tard.", 429)
         accounts.audit(connection, "lien_reinitialisation", user_id, admin["id"], "créé par l'administrateur", client_ip(request))
         return {"link": f"{settings.public_url}/#/reset/{found[1]}", "valid_hours": accounts.RESET_HOURS}
 
@@ -1095,7 +1095,7 @@ def create_app(
         """Veille tout de suite (sinon : chaque matin) : nouveaux avis, puis tri pour ce compte."""
         profile = actions.get_profile(connection, user["id"])
         if not profile["watch_enabled"] or not veille.watch_text(profile).strip():
-            raise AppError("Active la veille et présente ton entreprise dans « Mon entreprise » d'abord.", 422)
+            raise AppError("Activez la veille et présentez votre entreprise dans « Mon entreprise » d'abord.", 422)
         _generator, own_key = generators.for_user(connection, user["id"])
         if not own_key:
             accounts.check_quota(connection, user, "ia", 1, limits)
@@ -1193,7 +1193,7 @@ def create_app(
                            connection=Depends(db)) -> dict:
         """L'utilisateur ajoute un document à une pièce exigée (une pièce peut en demander plusieurs)."""
         if (body.company_document_id is None) == (body.draft_id is None):
-            raise HTTPException(422, "Choisis une pièce ou un document rédigé.")
+            raise HTTPException(422, "Choisissez une pièce ou un document rédigé.")
         if body.company_document_id is not None:
             found = dossier.get_company_document(connection, body.company_document_id)
             if found is None or found["user_id"] != user["id"]:
@@ -1248,7 +1248,7 @@ def create_app(
     def deposit(project=Depends(project_or_404), connection=Depends(db)) -> dict:
         """L'utilisateur déclare avoir déposé son offre (Plico ne dépose jamais lui-même)."""
         if project["role"] != "soumissionnaire":
-            raise HTTPException(422, "Le dépôt concerne les projets où tu réponds à un appel d'offres.")
+            raise HTTPException(422, "Le dépôt concerne les projets où vous répondez à un appel d'offres.")
         connection.execute("UPDATE projects SET submitted_at = now(), status = 'soumis', updated_at = now() "
                            "WHERE id = %s", (project["id"],))
         connection.commit()
@@ -1273,7 +1273,7 @@ def create_app(
         user=Depends(current_user),
     ) -> JSONResponse:
         if not store.list_documents(connection, project["id"]):
-            raise AppError("Ajoute d'abord des documents au projet pour générer sa fiche.")
+            raise AppError("Ajoutez d'abord des documents au projet pour générer sa fiche.")
         _generator, own_key = generators.for_user(connection, user["id"])
         if not own_key:
             accounts.check_quota(connection, user, "ia", 1, limits)

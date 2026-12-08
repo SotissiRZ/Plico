@@ -29,7 +29,7 @@ REPLAYED_FIELDS = ("role", "content", "tool_calls", "reasoning_content", "reason
 class OpenAICompatClient:
     def __init__(self, provider: str, base_url: str, api_key: str, transport: httpx.BaseTransport | None = None):
         if not base_url:
-            raise ValueError(f"Adresse de l'API manquante pour « {provider} » : renseigne LLM_BASE_URL.")
+            raise ValueError(f"Adresse de l'API manquante pour « {provider} » : renseignez LLM_BASE_URL.")
         self.provider = provider
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self.http = httpx.Client(base_url=base_url.rstrip("/") + "/", headers=headers, transport=transport)

@@ -405,8 +405,8 @@
     input, select, textarea { font-size: 16px; }  /* en dessous, iOS zoome au toucher */
     .app { display: block; height: 100dvh; }
     .sidebar { position: fixed; inset: 0 auto 0 0; width: min(300px, 85vw); height: 100dvh; z-index: 50;
-               transform: translateX(-100%); transition: transform .2s ease; box-shadow: 0 0 40px rgba(0,0,0,.2); }
-    body.drawer-open .sidebar { transform: none; }
+               transform: translateX(-100%); transition: transform .2s ease; }
+    body.drawer-open .sidebar { transform: none; box-shadow: 0 0 40px rgba(0,0,0,.2); }
     body.drawer-open .backdrop { display: block; position: fixed; inset: 0; z-index: 40;
                                  background: rgba(20, 30, 60, .35); }
     main { height: 100dvh; }
@@ -491,26 +491,139 @@
   .uploads li { transition: opacity .4s; }
   .uploads li.gone { opacity: 0; }
   .uploads .close { border: none; background: none; padding: 0 6px; margin-left: 4px; color: var(--muted); }
+
+  /* --- Barre latérale --- */
+  .ico { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8;
+         stroke-linecap: round; stroke-linejoin: round; }
+  .sidebar { background: #fbfcfe; padding: 18px 14px 12px; gap: 14px; overflow: hidden; }
+  .side-brand { font-size: 18px; padding: 0 6px; }
+  .side-brand img { width: 30px; height: 30px; }
+  .new-project { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 9px 12px;
+                 border-radius: 9px; box-shadow: 0 1px 2px rgba(36, 87, 214, .25); }
+  .new-project:hover { background: #1d4bc0; }
+  .side-nav { gap: 2px; }
+  .side-nav .nav-link { gap: 10px; padding: 8px 10px; color: #3b4357; font-weight: 500; border: none; }
+  .side-nav .nav-link .ico { color: #8a93a6; }
+  .side-nav .nav-link:hover { background: #eef1f6; color: var(--text); }
+  .side-nav .nav-link.on, .side-foot .nav-link.on { background: var(--accent-soft); color: var(--accent); }
+  .side-nav .nav-link.on .ico, .side-foot .nav-link.on .ico { color: var(--accent); }
+  .side-title { display: flex; justify-content: space-between; align-items: center; margin: 6px 6px -4px; }
+  .side-count { font-weight: 500; letter-spacing: 0; text-transform: none; }
+  #filter { padding: 7px 10px; font-size: 13.5px; background: #fff; }
+  .project-list { flex: 1; min-height: 60px; gap: 1px; margin: 0 -4px; padding: 0 4px; scrollbar-width: thin;
+                  scrollbar-color: #d5dae3 transparent; }
+  .project-item { padding: 8px 10px; border: none; }
+  .project-item:hover { background: #eef1f6; }
+  .project-item.active { background: var(--accent-soft); border: none; }
+  .project-item .name-row { align-items: center; }
+  .project-item .name { font-weight: 550; font-size: 14px; color: var(--text); white-space: nowrap; overflow: hidden;
+                        text-overflow: ellipsis; overflow-wrap: normal; }
+  .project-item.active .name { color: var(--accent); }
+  .project-item .meta { margin-top: 2px; gap: 4px; flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
+  .project-item .meta .sub { overflow: hidden; text-overflow: ellipsis; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #c3c9d4; }
+  .dot.live { background: #2f9e62; } .dot.wait { background: #d99a1e; } .dot.won { background: var(--accent); }
+  .closed-toggle { border: none; background: none; color: var(--muted); font-size: 12.5px; padding: 6px 10px;
+                   text-align: left; width: 100%; }
+  .closed-toggle:hover { color: var(--accent); }
+  .side-foot { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .side-foot .nav-link { display: flex; gap: 10px; align-items: center; text-align: left; border: none; padding: 8px 10px;
+                         color: #3b4357; font-weight: 500; }
+  .side-foot .nav-link .ico { color: #8a93a6; }
+  .side-foot .nav-link:hover { background: #eef1f6; color: var(--text); }
+  .account-box { margin: 0; border: none; padding: 0; gap: 6px; }
+  .user-chip { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 9px; border: none;
+               background: none; width: 100%; text-align: left; }
+  .user-chip:hover { background: #eef1f6; }
+  .avatar { width: 32px; height: 32px; border-radius: 50%; flex: none; display: grid; place-items: center;
+            background: linear-gradient(135deg, #2f6bff, #1a3fae); color: #fff; font-weight: 700; font-size: 13px; }
+  .user-chip .who { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+  .user-chip .who b { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .user-chip .who small { color: var(--muted); font-size: 12px; }
+  .icon-btn { border: none; background: none; padding: 6px; border-radius: 8px; color: #8a93a6; display: grid; place-items: center; }
+  .icon-btn:hover { background: #eef1f6; color: var(--danger); }
+  .account-row { display: flex; align-items: center; gap: 2px; }
+  .account-row .user-chip { flex: 1; min-width: 0; }
+  .legal-links { justify-content: flex-start; padding: 0 8px; gap: 12px; }
+
+  /* --- Tableau de bord --- */
+  .dash { max-width: 1120px; margin: 0 auto; }
+  .dash-head { display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 22px; }
+  .dash-head > div { flex: 1; min-width: 240px; }
+  .dash-head .date { color: var(--muted); font-size: 13px; margin: 0 0 2px; }
+  .dash-head h1 { margin: 0; font-size: 26px; letter-spacing: -.02em; }
+  .dash-head p { margin: 4px 0 0; color: var(--muted); }
+  .dash-head .primary { display: none; align-items: center; gap: 8px; padding: 9px 14px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .kpi { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
+         text-decoration: none; color: inherit; display: flex; flex-direction: column; gap: 2px; transition: .15s; }
+  a.kpi:hover { border-color: #c9d6f7; box-shadow: 0 4px 14px rgba(36, 87, 214, .08); }
+  .kpi .k-label { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .kpi .k-label .ico { width: 16px; height: 16px; }
+  .kpi .k-value { font-size: 28px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; }
+  .kpi .k-note { font-size: 12.5px; color: var(--muted); }
+  .kpi.alert .k-value { color: var(--danger); } .kpi.todo .k-value { color: var(--accent); }
+  .dash-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .card + .card { margin-top: 16px; }
+  .card-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .card-head h2 { margin: 0; flex: 1; font-size: 14px; text-transform: none; letter-spacing: 0; color: var(--text); }
+  .card-head a { font-size: 13px; color: var(--accent); text-decoration: none; }
+  .card-empty { padding: 18px 16px; color: var(--muted); font-size: 14px; }
+  .card-empty a, .card-empty button.link { color: var(--accent); }
+  .card-empty button.link { border: none; background: none; padding: 0; text-decoration: underline; font: inherit; }
+  .rows { list-style: none; margin: 0; padding: 0; }
+  .rows li + li { border-top: 1px solid var(--line); }
+  .row { display: flex; align-items: center; gap: 12px; padding: 11px 16px; text-decoration: none; color: inherit; }
+  a.row:hover { background: #f7f9fc; }
+  .row .main { flex: 1; min-width: 0; }
+  .row .title { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .sub { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .side { display: flex; gap: 6px; align-items: center; flex: none; }
+  .when { flex: none; width: 46px; text-align: center; border-radius: 8px; background: #f1f3f7; padding: 4px 0;
+          line-height: 1.1; }
+  .when b { display: block; font-size: 16px; } .when small { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .when.late { background: #fde4e4; color: var(--danger); } .when.soon { background: #fff3dc; color: var(--warn); }
+  .score { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
+           font-weight: 700; font-size: 13px; background: #f1f2f5; color: var(--muted); }
+  .score.high { background: #e6f4ec; color: var(--ok); } .score.mid { background: #fff3dc; color: var(--warn); }
+  .onboard { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 16px; }
+  .onboard div { border: 1px solid var(--line); border-radius: 10px; padding: 14px; background: #fbfcfe; }
+  .onboard .n { width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--accent);
+                display: grid; place-items: center; font-weight: 700; font-size: 13px; margin-bottom: 8px; }
+  .onboard b { display: block; margin-bottom: 2px; }
+  .onboard span { color: var(--muted); font-size: 13.5px; }
+  @media (max-width: 1100px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 900px) { .dash-grid, .onboard { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 760px) {
+    .sidebar { overflow-y: auto; }
+    .dash-head h1 { font-size: 22px; }
+    .dash-head .primary { display: flex; }
+    .kpi .k-value { font-size: 24px; }
+  }
 </style>
 </head>
 <body>
-<div class="offline" id="offline" role="status" hidden>Pas de connexion internet : tes actions reprendront quand elle reviendra.</div>
+<div class="offline" id="offline" role="status" hidden>Pas de connexion internet : vos actions reprendront quand elle reviendra.</div>
 <div class="toasts" id="toasts" role="alert" aria-live="assertive"></div>
 <div class="backdrop" id="backdrop"></div>
 <div class="app">
   <aside class="sidebar">
-    <a class="brand" href="/" title="Accueil de Plico"><img src="/assets/logo.svg" alt="" width="34" height="34"><span>Plico<small>Vos appels d'offres, sourcés et suivis</small></span></a>
-    <button class="primary" id="new-project">+ Nouveau projet</button>
+    <a class="brand side-brand" href="#/" title="Tableau de bord"><img src="/assets/logo.svg" alt="" width="30" height="30"><span>Plico</span></a>
+    <button class="primary new-project" id="new-project"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Nouveau projet</button>
     <nav class="side-nav" aria-label="Navigation">
-      <a href="#/veille" class="nav-link" id="nav-veille">Veille des appels d'offres</a>
-      <a href="#/pieces" class="nav-link" id="nav-pieces">Mes pièces</a>
-      <button type="button" class="nav-link" id="open-profile" title="Ce que l'agent sait de ton entreprise">Mon entreprise</button>
-      <a href="#/admin" class="nav-link" id="nav-admin" hidden>Administration</a>
+      <a href="#/" class="nav-link" id="nav-home"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Tableau de bord</a>
+      <a href="#/veille" class="nav-link" id="nav-veille"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Veille des appels d'offres</a>
+      <a href="#/pieces" class="nav-link" id="nav-pieces"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Mes pièces</a>
+      <button type="button" class="nav-link" id="open-profile" title="Ce que l'agent sait de votre entreprise"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16M16 9h2a2 2 0 0 1 2 2v10M3 21h18M8 7h4M8 11h4M8 15h4"/></svg>Mon entreprise</button>
     </nav>
-    <div class="side-title">Projets</div>
-    <input id="filter" type="search" placeholder="Filtrer les projets…" aria-label="Filtrer les projets">
+    <div class="side-title"><span>Projets</span><span class="side-count" id="project-count"></span></div>
+    <input id="filter" type="search" placeholder="Rechercher un projet" aria-label="Rechercher un projet">
     <ul class="project-list" id="projects"><li class="muted">Chargement…</li></ul>
-    <div class="account-box" id="account-box"></div>
+    <div class="side-foot">
+      <a href="#/admin" class="nav-link" id="nav-admin" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z"/></svg>Administration</a>
+      <div class="account-box" id="account-box"></div>
+    </div>
   </aside>
   <main id="main"></main>
 </div>
@@ -577,8 +690,8 @@
         <button type="button" class="link" id="auth-back" hidden>← Retour à la connexion</button>
       </div>
     </form>
-    <p class="muted" id="auth-first" hidden style="font-size:13px">Aucun compte n'existe encore. Crée le compte
-      administrateur sur le serveur : <code>python -m plico create-admin ton@email</code>, puis connecte-toi.</p>
+    <p class="muted" id="auth-first" hidden style="font-size:13px">Aucun compte n'existe encore. Créez le compte
+      administrateur sur le serveur : <code>python -m plico create-admin votre@email</code>, puis connectez-vous.</p>
     <div class="auth-foot"><a href="/">← Accueil de Plico</a>
       <span class="legal-links"><a href="/legal/conditions" target="_blank" rel="noopener">Conditions</a>
         <a href="/legal/confidentialite" target="_blank" rel="noopener">Confidentialité</a></span></div>
@@ -591,8 +704,8 @@
     <p class="muted" id="account-email" style="margin:0"></p>
     <div id="account-usage"></div>
     <details id="ai-key-box"><summary>Ma clé d'IA <span class="muted">(facultatif)</span></summary>
-      <p style="font-size:13px;margin:8px 0">Avec ta propre clé, tes questions, l'agent et les fiches passent par
-        ton compte chez le fournisseur, <b>sans quota</b> : c'est toi qui paies. La recherche reste sur Plico.
+      <p style="font-size:13px;margin:8px 0">Avec votre propre clé, vos questions, l'agent et les fiches passent par
+        votre compte chez le fournisseur, <b>sans quota</b> : c'est vous qui payez. La recherche reste sur Plico.
         La clé est vérifiée, puis enregistrée chiffrée ; elle n'est plus jamais affichée en entier.</p>
       <div id="ai-key-current"></div>
       <div class="field-row" id="ai-key-form">
@@ -610,21 +723,21 @@
         <input name="new" type="password" autocomplete="new-password" placeholder="Nouveau (10 caractères au moins)">
         <button type="button" id="password-save">Changer</button>
       </div>
-      <small class="muted">Tes autres appareils seront déconnectés.</small></details>
+      <small class="muted">Vos autres appareils seront déconnectés.</small></details>
     <details id="sessions-box"><summary>Appareils connectés <span class="muted" id="sessions-count"></span></summary>
-      <p style="font-size:13px;margin:8px 0">Les navigateurs où ton compte est ouvert. Un appareil que tu ne reconnais
-        pas ? Déconnecte-le, puis change de mot de passe.</p>
+      <p style="font-size:13px;margin:8px 0">Les navigateurs où votre compte est ouvert. Un appareil que vous ne reconnaissez
+        pas ? Déconnectez-le, puis changez de mot de passe.</p>
       <ul class="task-list session-list" id="session-list"></ul>
       <button type="button" class="compact" id="sessions-close-others">Déconnecter tous les autres appareils</button></details>
     <details><summary>Mes données</summary>
-      <p style="font-size:13px;margin:8px 0">Télécharge tout ce que Plico garde de ton compte : un fichier ZIP avec tes
+      <p style="font-size:13px;margin:8px 0">Téléchargez tout ce que Plico garde de votre compte : un fichier ZIP avec vos
         projets, questions, fiches, suivi, documents rédigés, pièces et les PDF déposés.</p>
       <a class="nav-link" style="display:inline-block" href="/api/me/export" id="account-export" download>Télécharger mes données (.zip)</a></details>
     <details><summary class="err">Supprimer mon compte</summary>
-      <p style="font-size:13px">Supprime définitivement ton compte et <b>toutes</b> ses données : projets, documents
+      <p style="font-size:13px">Cette action supprime définitivement votre compte et <b>toutes</b> ses données : projets, documents
         PDF, conversations, suivi, documents rédigés. Rien ne pourra être récupéré.</p>
       <div class="field-row">
-        <input name="delete_password" type="password" autocomplete="current-password" placeholder="Ton mot de passe">
+        <input name="delete_password" type="password" autocomplete="current-password" placeholder="Votre mot de passe">
         <button type="button" class="danger" id="account-delete">Supprimer définitivement</button>
       </div></details>
     <div class="dialog-actions"><button type="button" id="account-close">Fermer</button></div>
@@ -634,7 +747,7 @@
 <dialog id="profile-dialog">
   <form method="dialog" id="profile-form">
     <h1>Mon entreprise</h1>
-    <p class="muted" style="margin:0;font-size:13px">L'agent s'en sert pour rédiger tes courriers et préparer le go / no-go.
+    <p class="muted" style="margin:0;font-size:13px">L'agent s'en sert pour rédiger vos courriers et préparer le go / no-go.
       Il n'utilise que ce qui est écrit ici : ce qui manque apparaît en « [à compléter : …] ».</p>
     <div class="two">
       <label class="field"><span>Nom de l'entreprise</span><input name="name" maxlength="300"></label>

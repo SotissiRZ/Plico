@@ -10,7 +10,7 @@ def _require_key(provider: str, api_key: str, variable: str) -> None:
     key_variable = PROVIDERS[provider][1]
     if key_variable and not api_key:
         raise ValueError(
-            f"Clé API manquante pour « {provider} » : renseigne {variable} ou {key_variable} dans .env"
+            f"Clé API manquante pour « {provider} » : renseignez {variable} ou {key_variable} dans .env"
         )
 
 
@@ -19,7 +19,7 @@ def make_generator(settings: Settings):
 
     provider = settings.llm_provider
     if not settings.llm_model:
-        raise ValueError("LLM_MODEL est vide : indique le modèle de génération dans .env")
+        raise ValueError("LLM_MODEL est vide : indiquez le modèle de génération dans .env")
     if provider != "anthropic":  # le SDK Anthropic trouve seul ses identifiants (clé, profil)
         _require_key(provider, settings.llm_api_key, "LLM_API_KEY")
     names = [settings.llm_model]
@@ -49,7 +49,7 @@ def make_embedder(settings: Settings):
             "(gemini, openai, mistral, ollama…) pour la recherche."
         )
     if not settings.embedding_model:
-        raise ValueError("EMBEDDING_MODEL est vide : indique le modèle d'embeddings dans .env")
+        raise ValueError("EMBEDDING_MODEL est vide : indiquez le modèle d'embeddings dans .env")
     _require_key(provider, settings.embedding_api_key, "EMBEDDING_API_KEY")
     if provider == "gemini":
         from plico.providers.gemini import GeminiEmbedder

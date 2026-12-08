@@ -230,7 +230,7 @@ def test_own_ai_key_is_checked_encrypted_and_skips_the_quota(monkeypatch, tmp_pa
 
     assert kim.put("/api/me/ai-key", json={"provider": "compatible", "model": "m", "api_key": "x" * 10}).status_code == 422
     refused = kim.put("/api/me/ai-key", json={"provider": "xai", "model": "grok", "api_key": "cle-refusee-123"})
-    assert refused.status_code == 502 and "Ta clé API personnelle (xai) est refusée" in refused.json()["detail"]
+    assert refused.status_code == 502 and "Votre clé API personnelle (xai) est refusée" in refused.json()["detail"]
     saved = kim.put("/api/me/ai-key", json={"provider": "xai", "model": "grok", "api_key": "xai-secrete-9876"})
     assert saved.json() == {"provider": "xai", "model": "grok", "last4": "9876"} and tested
     me = kim.get("/api/me").json()

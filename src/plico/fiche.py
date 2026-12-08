@@ -199,7 +199,7 @@ def extract_fiche(sources: list[SearchResult], generator: Generator) -> Fiche:
         return Fiche.model_validate_json(text)
     except ValidationError as error:
         raise AppError(
-            "La fiche produite par le modèle est mal formée. Réessaie dans un instant.", 502
+            "La fiche produite par le modèle est mal formée. Réessayez dans un instant.", 502
         ) from error
 
 
@@ -275,7 +275,7 @@ def choose_sources(
     """
     passages = project_passages(connection, project_id)
     if not passages:
-        raise AppError("Ajoute d'abord des documents au projet pour générer sa fiche.")
+        raise AppError("Ajoutez d'abord des documents au projet pour générer sa fiche.")
     if estimate_tokens(format_sources(passages)) <= reading_budget(generator):
         return passages, "integrale"
     return collect_sources(connection, embedder, project_id), "recherche"

@@ -138,7 +138,7 @@ def extract_notices(email: dict, generator, user_id: int, today: date) -> list[d
     try:
         found = AlertNotices.model_validate_json(generator.generate(EXTRACT_INSTRUCTION, prompt, schema=AlertNotices))
     except ValidationError as error:
-        raise AppError("Le modèle n'a pas su lire cette alerte : réessaie dans un instant.", 502) from error
+        raise AppError("Le modèle n'a pas su lire cette alerte : réessayez dans un instant.", 502) from error
     body = _squash(email["text"] + email["subject"])
     links = set(re.findall(r"https?://[^\s)>\"'\]]+", email["text"]))
     notices = []

@@ -71,6 +71,7 @@ Réponse finale :
 - Texte simple, sans Markdown (ni ** ni #) ; pour une liste, commence les lignes par « - ».
 - Dans ton propre texte, n'utilise jamais de tiret long (tiret cadratin ou demi-cadratin) : préfère la virgule, les deux-points
   ou les parenthèses. Les citations exactes des documents restent telles quelles.
+- Quand tu t'adresses à l'utilisateur, vouvoie-le toujours (« vous », jamais « tu »).
 - Si l'information n'est pas dans le dossier après recherche, réponds exactement : « {NOT_FOUND} »
 
 Actions :
@@ -695,7 +696,7 @@ def run_agent(
         closing = generator.chat(system, messages, toolbox.tools)
         text = closing.text if closing.text and not closing.tool_calls else OUT_OF_TURNS
     if not text:
-        raise AppError("Le modèle n'a renvoyé aucune réponse. Réessaie dans un instant.", 502)
+        raise AppError("Le modèle n'a renvoyé aucune réponse. Réessayez dans un instant.", 502)
     run = AgentRun(text, pool.sources, cited_numbers(text, len(pool.sources)),
                    verify_answer(text, pool.sources), steps, list(getattr(toolbox, "proposals", [])))
     yield {"type": "answer", **run.payload()}

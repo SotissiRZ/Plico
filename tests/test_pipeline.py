@@ -614,7 +614,7 @@ def test_read_pdf_rejects_bad_files_with_clear_messages(tmp_path):
 
 def test_explain_translates_technical_errors():
     cases = [
-        (QuotaError("quota", "xai", retry_after=30), 503, "quota. Attends une minute"),
+        (QuotaError("quota", "xai", retry_after=30), 503, "quota. Attendez une minute"),
         (QuotaError("quota", "gemini", retry_after=25724), 503, "quota pour aujourd'hui"),
         (AuthError("refusée", "mistral"), 502, "clé API"),
         (TemporaryError("panne", "openai"), 503, "surchargé ou injoignable"),

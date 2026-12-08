@@ -370,7 +370,7 @@ def suggest(connection: psycopg.Connection, project: dict, generator) -> int:
     try:
         matches = {m.task_id: m for m in PieceMatches.model_validate_json(raw).rapprochements}
     except ValidationError as error:
-        raise AppError("Les suggestions du modèle sont mal formées : réessaie dans un instant.", 502) from error
+        raise AppError("Les suggestions du modèle sont mal formées : réessayez dans un instant.", 502) from error
     for task in tasks:
         connection.execute("DELETE FROM task_providers WHERE task_id = %s AND matched_by = 'ia'", (task["id"],))
         match = matches.get(task["id"])

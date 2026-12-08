@@ -167,7 +167,7 @@ def test_oversized_requests_and_floods_are_stopped(tmp_path, monkeypatch):
     visitor = client_class(app)
     answers = [visitor.post("/api/auth/forgot", json={"email": f"x{i}@plico.local"}).status_code for i in range(6)]
     assert answers == [200] * 5 + [429]  # 5 demandes par heure et par adresse IP
-    assert "réessaie" in visitor.post("/api/auth/forgot", json={"email": "y@plico.local"}).json()["detail"]
+    assert "réessayez" in visitor.post("/api/auth/forgot", json={"email": "y@plico.local"}).json()["detail"]
 
 
 @needs_db

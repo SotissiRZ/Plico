@@ -81,5 +81,5 @@ class ModelChain:
                     log.warning("%s indisponible (%s), repli sur %s", model.name, error, self.models[1].name)
         raise GenerationUnavailable(
             "Le modèle d'IA ne répond pas en ce moment (service surchargé ou quota atteint). "
-            "Réessaie dans quelques minutes, ou utilise le mode « Passages seuls »."
+            "Réessayez dans quelques minutes, ou utilisez le mode « Passages seuls »."
         ) from last_error
