@@ -107,7 +107,16 @@ AUDIT_EVENTS = {
     "session_fermee": "Session fermée", "compte_desactive": "Compte désactivé", "compte_reactive": "Compte réactivé",
     "compte_supprime": "Compte supprimé", "export_donnees": "Export des données", "invitation_creee": "Invitation créée",
     "cle_ia_ajoutee": "Clé d'IA ajoutée", "cle_ia_retiree": "Clé d'IA retirée",
+    "double_auth_activee": "Double authentification activée", "double_auth_retiree": "Double authentification retirée",
+    "code_secours_utilise": "Code de secours utilisé",
 }
+
+
+class SecondFactorRequired(AppError):
+    """Mot de passe juste, mais le compte a la double authentification : il faut le code."""
+
+    def __init__(self, message: str):
+        super().__init__(message, 401)
 
 
 def audit(connection: psycopg.Connection, event: str, user_id: int | None = None, actor_id: int | None = None,
@@ -204,7 +213,7 @@ class SharedRateLimiter:
 
 _USER_COLUMNS = ("id, email, is_admin, created_at, last_login_at, email_reminders, "
                  "llm_provider, llm_model, llm_key_encrypted IS NOT NULL AS has_own_key, llm_key_last4, "
-                 "disabled_at, terms_accepted_at")
+                 "disabled_at, terms_accepted_at, totp_enabled_at IS NOT NULL AS totp_enabled")
 
 
 def count_users(connection: psycopg.Connection) -> int:
@@ -273,11 +282,13 @@ class LoginThrottle:
 
 
 def authenticate(connection: psycopg.Connection, email: str, password: str, throttle: LoginThrottle,
-                 ip: str | None = None) -> dict:
+                 ip: str | None = None, code: str | None = None, settings=None) -> dict:
+    """code : celui de l'application d'authentification (ou un code de secours), si le compte a la
+    double authentification ; settings : pour déchiffrer son secret."""
     email = email.strip().lower()[:320]
     throttle.check(connection, email)
-    row = connection.execute("SELECT id, password_hash, disabled_at FROM users WHERE lower(email) = %s",
-                             (email,)).fetchone()
+    row = connection.execute("SELECT id, password_hash, disabled_at, totp_enabled_at IS NOT NULL FROM users "
+                             "WHERE lower(email) = %s", (email,)).fetchone()
     if not check_password(password[:MAX_PASSWORD_CHARS], row[1] if row else _DUMMY_HASH) or row is None:
         throttle.fail(connection, email)
         if row:
@@ -286,6 +297,18 @@ def authenticate(connection: psycopg.Connection, email: str, password: str, thro
     if row[2] is not None:  # désactivé par l'administrateur : seulement après le bon mot de passe
         audit(connection, "connexion_refusee", row[0], detail="compte désactivé", ip=ip)
         raise AppError("Ce compte est désactivé. Contactez l'administrateur de Plico.", 403)
+    if row[3]:  # double authentification : le mot de passe ne suffit pas
+        from plico import twofactor
+
+        if not (code or "").strip():
+            raise SecondFactorRequired("Saisissez le code à 6 chiffres de votre application d'authentification.")
+        method = twofactor.check(connection, settings, row[0], code)
+        if method is None:
+            throttle.fail(connection, email)  # compté comme un mauvais mot de passe : 5 essais, puis 15 min
+            audit(connection, "connexion_refusee", row[0], detail="code de vérification incorrect", ip=ip)
+            raise SecondFactorRequired("Code incorrect ou déjà utilisé : saisissez le code affiché en ce moment.")
+        if method == "secours":
+            audit(connection, "code_secours_utilise", row[0], ip=ip)
     throttle.success(connection, email)
     connection.execute("UPDATE users SET last_login_at = now() WHERE id = %s", (row[0],))
     connection.commit()
@@ -533,7 +556,7 @@ def list_users(connection: psycopg.Connection) -> list[dict]:
     with connection.cursor(row_factory=dict_row) as cursor:
         return cursor.execute(
             """SELECT u.id, u.email, u.is_admin, u.created_at, u.last_login_at, u.disabled_at,
-                      u.llm_key_encrypted IS NOT NULL AS has_own_key,
+                      u.llm_key_encrypted IS NOT NULL AS has_own_key, u.totp_enabled_at IS NOT NULL AS totp_enabled,
                       (SELECT count(*) FROM projects p WHERE p.owner_id = u.id) AS projects,
                       (SELECT coalesce(sum(d.page_count), 0) FROM documents d JOIN projects p ON p.id = d.project_id
                        WHERE p.owner_id = u.id) AS pages,

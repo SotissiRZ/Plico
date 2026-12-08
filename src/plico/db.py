@@ -598,7 +598,22 @@ CREATE INDEX rate_limits_expires_idx ON rate_limits (expires_at);
 """
 
 
-SCHEMA_VERSION = 19  # dernière migration : à tenir à jour avec la liste ci-dessous
+MIGRATION_20_TWO_FACTOR = """
+-- Double authentification : secret chiffré (PLICO_SECRET_KEY), actif une fois confirmé par un premier
+-- code ; dernière tranche de 30 s utilisée (un code ne sert qu'une fois) ; codes de secours hachés.
+ALTER TABLE users ADD COLUMN totp_secret_encrypted TEXT;
+ALTER TABLE users ADD COLUMN totp_enabled_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN totp_last_step BIGINT;
+CREATE TABLE recovery_codes (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    used_at TIMESTAMPTZ
+);
+CREATE INDEX recovery_codes_user_idx ON recovery_codes (user_id);
+"""
+
+SCHEMA_VERSION = 20  # dernière migration : à tenir à jour avec la liste ci-dessous
 
 
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
@@ -623,6 +638,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (17, MIGRATION_17_ACCOUNT_SECURITY),
         (18, MIGRATION_18_ACCESS_REQUESTS),
         (19, MIGRATION_19_RATE_LIMITS),
+        (20, MIGRATION_20_TWO_FACTOR),
     ]
     assert migrations[-1][0] == SCHEMA_VERSION
     connection.execute(

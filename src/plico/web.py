@@ -24,7 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from plico import access, accounts, actions, alerts, dossier, jobs, monitoring, veille
+from plico import access, accounts, actions, alerts, dossier, jobs, monitoring, twofactor, veille
 from plico import db as store
 from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import Generator
@@ -148,6 +148,16 @@ class Profile(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=200)
+    code: str | None = Field(default=None, max_length=40)  # double authentification (ou code de secours)
+
+
+class TwoFactorCode(BaseModel):
+    code: str = Field(min_length=1, max_length=40)
+
+
+class TwoFactorDisable(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+    code: str = Field(min_length=1, max_length=40)
 
 
 class SignupRequest(LoginRequest):
@@ -399,6 +409,10 @@ def create_app(
     def admin_user(user=Depends(current_user)) -> dict:
         if not user["is_admin"]:
             raise HTTPException(403, "Réservé à l'administrateur")
+        if settings.admin_2fa_required and not user["totp_enabled"]:
+            # Un mot de passe volé ne doit pas ouvrir l'administration (tous les comptes, le journal).
+            raise HTTPException(403, "L'administration exige la double authentification : activez-la dans "
+                                     "« Mon compte », puis revenez ici.")
         return user
 
     def owned_project(connection, project_id: int, user: dict, missing: str = "Projet introuvable") -> dict:
@@ -648,7 +662,11 @@ def create_app(
     @app.post("/api/auth/login")
     def login(body: LoginRequest, request: Request, connection=DB) -> JSONResponse:
         login_limit.check(connection, client_ip(request))
-        user = accounts.authenticate(connection, body.email, body.password, throttle, client_ip(request))
+        try:
+            user = accounts.authenticate(connection, body.email, body.password, throttle, client_ip(request),
+                                         body.code, settings)
+        except accounts.SecondFactorRequired as error:  # l'écran affiche alors le champ du code
+            return JSONResponse({"detail": str(error), "needs_code": True}, 401)
         token = accounts.open_session(connection, user["id"], request.headers.get("user-agent"), client_ip(request))
         return with_session(jsonable(user), token)
 
@@ -675,11 +693,15 @@ def create_app(
 
     @app.post("/api/auth/reset")
     def reset(body: ResetRequest, request: Request, connection=DB) -> JSONResponse:
-        """Nouveau mot de passe, puis connexion directe (les autres sessions sont fermées)."""
+        """Nouveau mot de passe, puis connexion directe (les autres sessions sont fermées). Sauf avec la
+        double authentification : le lien reçu par e-mail ne doit pas suffire à entrer, il faut encore
+        se connecter avec le code de l'application."""
         reset_limit.check(connection, client_ip(request))
         user = accounts.reset_password(connection, body.token, body.password)  # refusé si le compte est désactivé
         throttle.success(connection, user["email"])  # les échecs de connexion passés ne bloquent plus
         accounts.audit(connection, "mot_de_passe_reinitialise", user["id"], ip=client_ip(request))
+        if user["totp_enabled"]:
+            return JSONResponse({"changed": True, "needs_login": True})
         token = accounts.open_session(connection, user["id"], request.headers.get("user-agent"), client_ip(request))
         return with_session(jsonable(user), token)
 
@@ -690,7 +712,11 @@ def create_app(
                 "pages_total": accounts.total_pages(connection, user["id"]),
                 "limits": None if user["is_admin"] else limits,
                 "ai_key": key_info(user), "ai_key_enabled": bool(settings.secret_key),
-                "ai_providers": ALLOWED_PROVIDERS, "email_enabled": email_enabled}
+                "ai_providers": ALLOWED_PROVIDERS, "email_enabled": email_enabled,
+                "two_factor": {"available": bool(settings.secret_key),
+                               "required": bool(user["is_admin"] and settings.admin_2fa_required),
+                               "recovery_codes_left": twofactor.recovery_codes_left(connection, user["id"])
+                               if user["totp_enabled"] else 0}}
 
     @app.patch("/api/me")
     def account_settings(body: AccountSettings, user=Depends(current_user), connection=DB) -> dict:
@@ -704,6 +730,35 @@ def create_app(
         saved = save_key(connection, settings, user["id"], body.provider, body.model, body.api_key)
         accounts.audit(connection, "cle_ia_ajoutee", user["id"], detail=body.provider)
         return saved
+
+    # --- Double authentification ---------------------------------------------------------
+
+    @app.post("/api/me/2fa/start")
+    def start_two_factor(user=Depends(current_user), connection=DB) -> dict:
+        """Nouveau secret et son QR code, à scanner avec l'application ; actif après « confirm »."""
+        return twofactor.start(connection, settings, user)
+
+    @app.post("/api/me/2fa/confirm")
+    def confirm_two_factor(body: TwoFactorCode, request: Request, user=Depends(current_user),
+                           connection=DB) -> dict:
+        codes = twofactor.confirm(connection, settings, user, body.code)
+        # Les sessions ouvertes avant n'ont pas passé le code : on les ferme (celle-ci reste ouverte).
+        closed = accounts.revoke_other_sessions(connection, user["id"], user["session_id"])
+        accounts.audit(connection, "double_auth_activee", user["id"], ip=client_ip(request))
+        return {"enabled": True, "recovery_codes": codes, "closed_sessions": closed}
+
+    @app.post("/api/me/2fa/disable")
+    def disable_two_factor(body: TwoFactorDisable, request: Request, user=Depends(current_user),
+                           connection=DB) -> dict:
+        """Mot de passe ET code : une session restée ouverte ne suffit pas à retirer la protection."""
+        stored = connection.execute("SELECT password_hash FROM users WHERE id = %s", (user["id"],)).fetchone()
+        if not accounts.check_password(body.password[:accounts.MAX_PASSWORD_CHARS], stored[0]):
+            raise AppError("Mot de passe incorrect.", 403)
+        if twofactor.check(connection, settings, user["id"], body.code) is None:
+            raise AppError("Code incorrect ou déjà utilisé.", 403)
+        twofactor.disable(connection, user["id"])
+        accounts.audit(connection, "double_auth_retiree", user["id"], ip=client_ip(request))
+        return {"enabled": False}
 
     @app.delete("/api/me/ai-key")
     def remove_ai_key(user=Depends(current_user), connection=DB) -> dict:

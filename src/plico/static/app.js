@@ -70,6 +70,7 @@ function errorFor(response, body) {
     || (response.status >= 500 ? `Erreur du serveur (code ${response.status}) : réessayez dans un instant.`
                                : `Requête refusée (code ${response.status}).`));
   error.status = response.status;
+  error.body = body || {};
   return error;
 }
 const NETWORK_ERROR = () => new Error(navigator.onLine === false
@@ -2000,6 +2001,8 @@ function setAuthMode(mode) {
   $("#auth-forgot").hidden = mode !== "login";
   $("#auth-back").hidden = !["forgot", "reset"].includes(mode);
   $("#auth-error").hidden = $("#auth-notice").hidden = true;
+  $("#auth-code").hidden = true;  // demandé seulement après un mot de passe juste
+  form.elements.code.value = "";
   // Le premier compte a pu être créé entre-temps (create-admin) : on revérifie.
   api("/api/auth/status").then((s) => { $("#auth-first").hidden = s.has_users; }).catch(() => {});
 }
@@ -2015,7 +2018,7 @@ $("#auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const data = Object.fromEntries(new FormData(e.target));
   const requests = {
-    login: ["/api/auth/login", {email: data.email, password: data.password}],
+    login: ["/api/auth/login", {email: data.email, password: data.password, code: data.code || null}],
     signup: ["/api/auth/signup", {email: data.email, password: data.password, invitation: data.invitation,
                                   accept_terms: Boolean(data.accept_terms)}],
     forgot: ["/api/auth/forgot", {email: data.email}],
@@ -2025,7 +2028,17 @@ $("#auth-form").addEventListener("submit", async (e) => {
   $("#auth-submit").disabled = true;
   $("#auth-error").hidden = true;
   try {
-    await api(path, {method: "POST", json: body});
+    const result = await api(path, {method: "POST", json: body});
+    if (authMode === "reset" && result.needs_login) {  // double authentification : se connecter avec le code
+      resetToken = null;
+      history.replaceState(null, "", location.pathname);
+      e.target.reset();
+      setAuthMode("login");
+      $("#auth-notice").textContent = "Mot de passe changé. Connectez-vous avec le nouveau mot de passe, "
+        + "puis le code de votre application d'authentification.";
+      $("#auth-notice").hidden = false;
+      return;
+    }
     if (authMode === "forgot") {  // même réponse que l'adresse ait un compte ou non
       $("#auth-notice").textContent = `Si un compte existe pour ${data.email}, un e-mail avec un lien vient de `
         + "partir. Il est valable 1 heure. Pensez à regarder dans les indésirables.";
@@ -2043,6 +2056,13 @@ $("#auth-form").addEventListener("submit", async (e) => {
     $("#auth").hidden = true;
     await startApp();
   } catch (error) {
+    if (authMode === "login" && error.body?.needs_code) {  // mot de passe juste, code demandé
+      const first = $("#auth-code").hidden;
+      $("#auth-code").hidden = false;
+      e.target.elements.code.value = "";
+      e.target.elements.code.focus();
+      if (first) return;  // première demande : pas une erreur, juste l'étape suivante
+    }
     $("#auth-error").textContent = error.message;
     $("#auth-error").hidden = false;
   } finally { $("#auth-submit").disabled = false; }
@@ -2085,7 +2105,86 @@ async function openAccount() {
   $("#email-reminders").checked = me.email_reminders;
   $("#email-note").textContent = me.email_enabled ? "" : "(l'envoi d'e-mails n'est pas encore configuré sur ce serveur)";
   renderSessions();
+  renderTwoFactor(me);
   if (!$("#account-dialog").open) $("#account-dialog").showModal();
+}
+
+// --- Double authentification (Mon compte) ------------------------------------------------
+function renderTwoFactor(me, setup = null) {
+  const info = me.two_factor || {}, body = $("#twofa-body");
+  $("#twofa-state").textContent = me.totp_enabled ? "· active" : info.required ? "· obligatoire, à activer" : "· inactive";
+  if (info.required && !me.totp_enabled) $("#twofa-box").open = true;
+  if (!info.available) {
+    body.innerHTML = `<p style="font-size:13px;margin:8px 0">Indisponible sur ce serveur : la clé de chiffrement
+      PLICO_SECRET_KEY n'est pas configurée.</p>`;
+    return;
+  }
+  if (me.totp_enabled) {
+    body.innerHTML = `<p style="font-size:13px;margin:8px 0"><span class="ok">✓ Active.</span> À chaque connexion, Plico
+      vous demande le code de votre application d'authentification. Codes de secours restants :
+      <b>${info.recovery_codes_left}</b>${info.recovery_codes_left < 3 ? " (pensez à en régénérer : retirez puis réactivez)" : ""}.</p>
+      ${info.required ? `<p class="muted" style="font-size:12.5px">Obligatoire pour les administrateurs : la retirer
+        ferme l'accès à l'administration.</p>` : ""}
+      <div class="field-row">
+        <input name="twofa_password" type="password" autocomplete="current-password" placeholder="Mot de passe">
+        <input name="twofa_code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code actuel">
+        <button type="button" class="danger" id="twofa-disable">Retirer</button></div>`;
+    $("#twofa-disable").onclick = async () => {
+      const form = $("#account-dialog form");
+      try {
+        await api("/api/me/2fa/disable", {method: "POST", json: {password: form.elements.twofa_password.value,
+                                                                  code: form.elements.twofa_code.value}});
+      } catch (error) { return showError(error.message); }
+      showNotice("Double authentification retirée.");
+      openAccount();
+    };
+    return;
+  }
+  if (!setup) {
+    body.innerHTML = `<p style="font-size:13px;margin:8px 0">En plus du mot de passe, un code à 6 chiffres affiché par
+      une application sur votre téléphone (Google Authenticator, Microsoft Authenticator, Aegis, 1Password…).
+      Un mot de passe volé ne suffit plus pour entrer dans votre compte.${info.required
+        ? " <b>Obligatoire pour accéder à l'administration.</b>" : ""}</p>
+      <button type="button" class="primary compact" id="twofa-start">Activer</button>`;
+    $("#twofa-start").onclick = async () => {
+      try { renderTwoFactor(me, await api("/api/me/2fa/start", {method: "POST"})); }
+      catch (error) { showError(error.message); }
+    };
+    return;
+  }
+  body.innerHTML = `<ol style="font-size:13px;padding-left:18px;margin:8px 0">
+      <li>Dans votre application d'authentification, ajoutez un compte en scannant ce QR code.</li>
+      <li>Saisissez ci-dessous le code à 6 chiffres qu'elle affiche.</li></ol>
+    <div class="twofa-qr"><img src="${setup.qr}" alt="QR code à scanner avec l'application d'authentification">
+      <div style="font-size:12.5px;max-width:260px"><span class="muted">Pas de lecteur de QR code ? Saisissez cette clé
+        dans l'application :</span><div class="twofa-secret">${esc(setup.secret.match(/.{1,4}/g).join(" "))}</div></div></div>
+    <div class="field-row"><input name="twofa_confirm" inputmode="numeric" autocomplete="one-time-code" placeholder="123 456" maxlength="7">
+      <button type="button" class="primary" id="twofa-confirm">Confirmer</button></div>`;
+  $("#account-dialog form").elements.twofa_confirm.focus();
+  $("#twofa-confirm").onclick = async () => {
+    let result;
+    try {
+      result = await api("/api/me/2fa/confirm", {method: "POST",
+                                                  json: {code: $("#account-dialog form").elements.twofa_confirm.value}});
+    } catch (error) { return showError(error.message); }
+    const text = ["Plico : codes de secours de la double authentification", me.email, "",
+                  "Chaque code ne sert qu'une fois. Gardez-les en lieu sûr, hors de ce téléphone.", "",
+                  ...result.recovery_codes].join("\n");
+    body.innerHTML = `<p style="font-size:13px;margin:8px 0"><span class="ok">✓ Double authentification active.</span>
+      ${result.closed_sessions ? `${result.closed_sessions} autre(s) appareil(s) déconnecté(s). ` : ""}
+      Voici vos <b>codes de secours</b>, pour entrer si vous perdez votre téléphone. Ils ne seront <b>plus jamais
+      affichés</b> : notez-les ou téléchargez-les, et gardez-les en lieu sûr.</p>
+      <ul class="recovery-codes">${result.recovery_codes.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
+      <div class="field-row"><button type="button" id="twofa-download">Télécharger (.txt)</button>
+        <button type="button" class="primary" id="twofa-done">J'ai mis mes codes de côté</button></div>`;
+    $("#twofa-download").onclick = () => {
+      const url = URL.createObjectURL(new Blob([text], {type: "text/plain;charset=utf-8"}));
+      const link = Object.assign(document.createElement("a"), {href: url, download: "plico-codes-de-secours.txt"});
+      document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    };
+    $("#twofa-done").onclick = () => openAccount();
+  };
 }
 
 // Appareil lisible à partir du User-Agent : « Edge sur Windows », « Safari sur iPhone »…
@@ -2168,6 +2267,8 @@ $("#email-reminders").addEventListener("change", async (e) => {
   catch (error) { showError(error.message); e.target.checked = !e.target.checked; }
 });
 $("#account-close").addEventListener("click", () => $("#account-dialog").close());
+// Double authentification activée depuis la page Administration : on y revient avec le nouvel état.
+$("#account-dialog").addEventListener("close", () => { if (location.hash === "#/admin") render(); });
 $("#password-save").addEventListener("click", async () => {
   const form = $("#account-dialog form");
   try {
@@ -2228,6 +2329,17 @@ function renderServiceStatus(status) {
 async function renderAdmin() {
   state.project = null;
   if (!state.me?.is_admin) return showPageError("Cette page est réservée aux administrateurs.");
+  if (state.me.two_factor?.required && !state.me.totp_enabled) {
+    $("#main").innerHTML = `<div class="page">${mobileTop()}<div class="col">${pageHead("Administration")}
+      <section class="panel"><h2>Double authentification requise</h2>
+        <p style="margin:0 0 12px">L'administration donne accès à tous les comptes et au journal de sécurité : un mot de
+          passe seul ne suffit pas. Activez la double authentification (2 minutes, avec une application
+          d'authentification sur votre téléphone), puis revenez ici.</p>
+        <button type="button" class="primary" id="admin-enable-2fa">Activer la double authentification</button></section>
+      </div></div>`;
+    $("#admin-enable-2fa").onclick = () => openAccount();
+    return;
+  }
   showPageLoading();
   let users, invitations, audit, requests, status;
   try {
@@ -2240,6 +2352,7 @@ async function renderAdmin() {
       <td><b>${esc(u.email)}</b> ${u.is_admin ? `<span class="badge admin">admin</span>` : ""}
         ${u.disabled_at ? `<span class="badge off" title="Désactivé le ${esc(shortDateTime(u.disabled_at))}">désactivé</span>` : ""}
         ${u.has_own_key ? `<span class="badge" title="Utilise sa propre clé d'IA">clé perso</span>` : ""}
+        ${u.totp_enabled ? `<span class="badge" title="Double authentification active">2FA</span>` : ""}
         <div class="muted" style="font-size:12px">créé le ${esc(shortDate(u.created_at))} · dernière connexion : ${esc(shortDateTime(u.last_login_at))}</div></td>
       <td data-label="Projets">${u.projects}</td><td data-label="Pages">${u.pages}</td><td data-label="IA auj.">${u.ia_today}</td><td data-label="Sessions">${u.sessions}</td>
       <td><div class="actions">${u.id === state.me.id ? `<span class="muted" style="font-size:12px">vous</span>` : `

@@ -55,6 +55,8 @@ class Settings:
     llm_max_concurrent: int = 8
     # Suivi des erreurs (Sentry), facultatif : sans adresse SENTRY_DSN, rien n'est envoyé nulle part.
     sentry_dsn: str = ""
+    # Double authentification obligatoire pour les administrateurs (PLICO_ADMIN_2FA, « 1 » par défaut).
+    admin_2fa_required: bool = False
     sentry_environment: str = "production"
     # Clé de chiffrement des clés d'IA personnelles (python -m plico secret-key). Vide : désactivé.
     secret_key: str = ""
@@ -143,6 +145,7 @@ def load_settings() -> Settings:
         db_pool_size=int(_env("PLICO_DB_POOL_SIZE", default="20")),
         llm_max_concurrent=int(_env("PLICO_LLM_MAX_CONCURRENT", default="8")),
         sentry_dsn=_env("SENTRY_DSN"),
+        admin_2fa_required=_env("PLICO_ADMIN_2FA", default="1").lower() not in ("0", "false", "non", "no"),
         sentry_environment=_env("SENTRY_ENVIRONMENT", default="production"),
         secret_key=_env("PLICO_SECRET_KEY"),
         storage_backend=_storage(),

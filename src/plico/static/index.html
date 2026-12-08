@@ -577,6 +577,11 @@
   .kpi .k-note { font-size: 12.5px; color: var(--muted); }
   .status-warnings { margin: 0 0 14px; padding: 10px 14px 10px 30px; background: #fff3dc; border: 1px solid #f2dba8;
     border-radius: 10px; color: #7a5200; font-size: 13.5px; }
+  .twofa-qr { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+  .twofa-qr img { width: 180px; height: 180px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  .twofa-secret { font-family: ui-monospace, Consolas, monospace; font-size: 13px; word-break: break-all; }
+  .recovery-codes { columns: 2; font-family: ui-monospace, Consolas, monospace; font-size: 14px; margin: 10px 0;
+    padding: 10px 14px 10px 30px; background: #f6f8fc; border: 1px solid var(--line); border-radius: 8px; }
   .kpi.alert .k-value { color: var(--danger); } .kpi.todo .k-value { color: var(--accent); }
   .dash-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
@@ -702,6 +707,10 @@
       <label class="field" id="auth-password"><span id="auth-password-label">Mot de passe</span>
         <input name="password" type="password" autocomplete="current-password" required minlength="1">
         <small class="new-password-only" hidden>10 caractères au moins.</small></label>
+      <label class="field" id="auth-code" hidden><span>Code de vérification</span>
+        <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="40" placeholder="123 456">
+        <small>Le code à 6 chiffres de votre application d'authentification. Téléphone perdu ? Saisissez
+          l'un de vos codes de secours.</small></label>
       <label class="field signup-only" hidden><span>Code d'invitation</span>
         <input name="invitation" autocomplete="off" placeholder="PLICO-XXXX-XXXX-XXXX">
         <small>Plico est en bêta sur invitation. Pas encore de code ? <a href="/#acces">Demander un accès</a></small></label>
@@ -750,6 +759,8 @@
         <button type="button" id="password-save">Changer</button>
       </div>
       <small class="muted">Vos autres appareils seront déconnectés.</small></details>
+    <details id="twofa-box"><summary>Double authentification <span class="muted" id="twofa-state"></span></summary>
+      <div id="twofa-body"></div></details>
     <details id="sessions-box"><summary>Appareils connectés <span class="muted" id="sessions-count"></span></summary>
       <p style="font-size:13px;margin:8px 0">Les navigateurs où votre compte est ouvert. Un appareil que vous ne reconnaissez
         pas ? Déconnectez-le, puis changez de mot de passe.</p>

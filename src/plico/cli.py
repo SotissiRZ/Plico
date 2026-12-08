@@ -144,6 +144,8 @@ def run() -> None:
     admin = commands.add_parser("create-admin", help="Crée un compte administrateur (le premier reprend les projets existants)")
     admin.add_argument("email")
     reset = commands.add_parser("reset-password", help="Lien « nouveau mot de passe » pour un compte (sans e-mail)")
+    unlock = commands.add_parser("disable-2fa", help="Retire la double authentification d'un compte (téléphone perdu)")
+    unlock.add_argument("email")
     reset.add_argument("email")
     invite = commands.add_parser("invite", help="Crée un code d'invitation (inscription sur invitation)")
     invite.add_argument("--note", default="", help="Pour qui : « Cabinet X »")
@@ -330,6 +332,18 @@ def run() -> None:
                 raise AppError(f"Aucun compte pour {args.email} (ou trop de demandes dans l'heure).")
             print(f"Lien valable 1 heure, une seule fois : {settings.public_url}/#/reset/{found[1]}")
             print("À transmettre à la personne par un canal sûr.")
+            return
+        if args.command == "disable-2fa":
+            from plico import twofactor
+
+            user = accounts.find_user(connection, args.email)
+            if user is None:
+                raise AppError(f"Aucun compte pour {args.email}.")
+            twofactor.disable(connection, user["id"])
+            accounts.revoke_other_sessions(connection, user["id"], None)  # toutes ses sessions sont fermées
+            accounts.audit(connection, "double_auth_retiree", user["id"], detail="depuis le serveur (plico disable-2fa)")
+            print(f"Double authentification retirée pour {user['email']} ; ses sessions sont fermées.")
+            print("Vérifiez d'abord qu'il s'agit bien de la personne. Elle pourra la réactiver dans « Mon compte ».")
             return
         if args.command == "invite":
             code, invitation = accounts.create_invitation(connection, None, args.note, args.days)
