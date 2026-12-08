@@ -293,6 +293,40 @@
   .price-note { text-align: center; color: var(--muted); font-size: 14.5px; max-width: 760px; margin: 30px auto 0; }
   @media (max-width: 960px) { .plans { grid-template-columns: 1fr; max-width: 520px; margin-inline: auto; } }
 
+  /* Vous connaissez ça : situations vécues */
+  .pains { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
+  .pain { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 26px 28px;
+          display: flex; flex-direction: column; gap: 16px; }
+  .pain blockquote { margin: 0; font-size: 19px; line-height: 1.45; color: var(--navy); font-weight: 600;
+                     letter-spacing: -.01em; position: relative; padding-left: 34px; }
+  .pain blockquote::before { content: "«"; position: absolute; left: 0; top: -6px; font-size: 40px; line-height: 1;
+                             color: var(--amber); font-weight: 800; }
+  .pain .fix { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding-top: 14px; border-top: 1px dashed var(--line);
+               color: var(--muted); font-size: 15.5px; }
+  .pain .fix b { color: var(--ok); white-space: nowrap; }
+  @media (max-width: 820px) { .pains { grid-template-columns: 1fr; } }
+
+  /* Qui est derrière Plico */
+  .founder { display: grid; grid-template-columns: 300px 1fr; gap: 56px; align-items: center; max-width: 1000px; margin-inline: auto; }
+  .portrait { aspect-ratio: 1; border-radius: 28px; background: linear-gradient(150deg, #2f6bff 0, #1a3fae 70%);
+              display: grid; place-items: center; color: #fff; font-size: 92px; font-weight: 800; letter-spacing: -.04em;
+              position: relative; box-shadow: 0 30px 60px -30px rgba(26, 63, 174, .6); }
+  .portrait::after { content: ""; position: absolute; right: -14px; bottom: -14px; width: 74px; height: 74px; border-radius: 22px;
+                     background: var(--amber); z-index: -1; }
+  .founder .portrait-wrap { position: relative; z-index: 0; }
+  .letter p { font-size: 18px; color: var(--text); margin: 0 0 16px; }
+  .letter p.hello { font-size: 24px; font-weight: 700; color: var(--navy); letter-spacing: -.02em; }
+  .signature { display: flex; gap: 14px; align-items: center; margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
+  .signature b { display: block; color: var(--navy); font-size: 16.5px; }
+  .signature span { color: var(--muted); font-size: 14.5px; }
+  .signature a { margin-left: auto; }
+  @media (max-width: 820px) {
+    .founder { grid-template-columns: 1fr; gap: 32px; }
+    .portrait-wrap { max-width: 200px; }
+    .portrait { font-size: 60px; }
+    .signature { flex-wrap: wrap; } .signature a { margin-left: 0; }
+  }
+
   /* Pied de page */
   footer { background: #0b142e; color: #9aa6c4; padding: 52px 0 34px; font-size: 14.5px; }
   footer .wrap { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 36px; }
@@ -319,6 +353,7 @@
       <a href="#pour-qui">Pour qui</a>
       <a href="#tarifs">Tarifs</a>
       <a href="#questions">Questions</a>
+      <a href="#fondateur">À propos</a>
     </nav>
     <div class="actions">
       <a class="btn btn-ghost" href="/app" id="login-link">Se connecter</a>
@@ -335,10 +370,10 @@
   <section class="hero">
     <div class="wrap">
       <div>
-        <span class="eyebrow"><span class="dot"></span>Bêta ouverte sur invitation</span>
+        <span class="eyebrow"><span class="dot"></span>Bêta sur invitation · conçu à Béni Mellal, Maroc</span>
         <h1>Répondez aux appels d'offres <em>sans rien laisser passer.</em></h1>
-        <p class="lead">Plico lit le dossier de consultation à votre place, en tire l'essentiel avec la page source,
-          suit vos échéances et vous aide à réunir un dossier de réponse complet.</p>
+        <p class="lead">Le dossier fait 200 pages et le dépôt est vendredi ? Plico le lit avec vous, vous montre
+          l'essentiel avec la page source, suit vos échéances et vérifie qu'il ne manque aucune pièce.</p>
         <div class="cta">
           <a class="btn btn-primary btn-lg" href="#acces">Demander un accès
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
@@ -397,8 +432,42 @@
     </div>
   </div>
 
+  <!-- Vous connaissez ça -->
+  <section class="block" id="terrain">
+    <div class="wrap">
+      <div class="section-head">
+        <div class="kicker">Vous connaissez ça ?</div>
+        <h2>On perd rarement un marché faute de compétences.</h2>
+        <p>Le plus souvent, c'est un détail vu trop tard, au milieu de centaines de pages et de délais serrés.
+          Plico est fait pour ces moments-là.</p>
+      </div>
+      <div class="pains">
+        <article class="pain">
+          <blockquote>Le dossier est arrivé mardi soir : 180 pages, dépôt vendredi à 10 h.</blockquote>
+          <p class="fix"><b>Avec Plico</b><span>la fiche de synthèse est prête en deux minutes : date limite, caution,
+            critères, pièces, chacun avec sa page.</span></p>
+        </article>
+        <article class="pain">
+          <blockquote>L'attestation CNSS avait expiré trois jours avant la date limite.</blockquote>
+          <p class="fix"><b>Avec Plico</b><span>vos pièces sont rangées une fois, et leur validité est vérifiée à la date
+            de dépôt de chaque dossier.</span></p>
+        </article>
+        <article class="pain">
+          <blockquote>La caution était précisée à l'article 12 du règlement. Personne ne l'avait vue.</blockquote>
+          <p class="fix"><b>Avec Plico</b><span>vous posez la question, Plico cherche dans tout le dossier et vous montre
+            l'article et la page.</span></p>
+        </article>
+        <article class="pain">
+          <blockquote>L'avis était paru depuis deux semaines. Nous l'avons découvert la veille du dépôt.</blockquote>
+          <p class="fix"><b>Avec Plico</b><span>chaque matin, les nouveaux avis qui correspondent à votre activité,
+            avec une note et ses raisons.</span></p>
+        </article>
+      </div>
+    </div>
+  </section>
+
   <!-- Fonctionnalités -->
-  <section class="block" id="fonctionnalites">
+  <section class="block alt" id="fonctionnalites">
     <div class="wrap">
       <div class="section-head">
         <div class="kicker">Fonctionnalités</div>
@@ -448,7 +517,7 @@
   </section>
 
   <!-- Prise en main -->
-  <section class="block alt" id="methode">
+  <section class="block" id="methode">
     <div class="wrap">
       <div class="section-head center">
         <div class="kicker">Prise en main</div>
@@ -503,7 +572,7 @@
   </section>
 
   <!-- L'agent, sous contrôle -->
-  <section class="block">
+  <section class="block alt">
     <div class="wrap split">
       <div>
         <div class="kicker">Un assistant qui agit</div>
@@ -538,7 +607,7 @@
   </section>
 
   <!-- Pour qui -->
-  <section class="block alt" id="pour-qui">
+  <section class="block" id="pour-qui">
     <div class="wrap">
       <div class="section-head center">
         <div class="kicker">Pour qui</div>
@@ -573,7 +642,7 @@
   </section>
 
   <!-- Tarifs -->
-  <section class="block" id="tarifs">
+  <section class="block alt" id="tarifs">
     <div class="wrap">
       <div class="section-head center">
         <div class="kicker">Tarifs</div>
@@ -619,7 +688,7 @@
             <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Aide à la prise en main de vos équipes</li>
             <li><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Sources de veille à ajouter selon vos marchés</li>
           </ul>
-          <a class="btn btn-ghost btn-lg" href="mailto:zsrtechnum@gmail.com?subject=Plico%20pour%20mon%20organisation">Nous écrire</a>
+          <a class="btn btn-ghost btn-lg" href="mailto:zsrtechnum@gmail.com?subject=Plico%20pour%20mon%20organisation">Écrire à Roland</a>
         </article>
       </div>
       <p class="price-note">Les offres payantes seront annoncées à l'avance, avant la fin de la bêta. Rien ne vous sera facturé
@@ -702,7 +771,7 @@
         </details>
         <details>
           <summary>Comment obtenir Plico ?</summary>
-          <p>Remplissez le formulaire <a href="#acces">Demander un accès</a>. Nous vous répondons par e-mail avec un lien
+          <p>Remplissez le formulaire <a href="#acces">Demander un accès</a>. Je vous réponds par e-mail avec un lien
             personnel d'inscription : vous choisissez votre mot de passe et vous pouvez importer votre premier dossier.</p>
         </details>
         <details>
@@ -719,18 +788,40 @@
     </div>
   </section>
 
+  <!-- Qui est derrière Plico -->
+  <section class="block" id="fondateur">
+    <div class="wrap founder">
+      <div class="portrait-wrap"><div class="portrait" role="img" aria-label="Sotissi Roland ZONGO">RZ</div></div>
+      <div class="letter">
+        <div class="kicker">Qui est derrière Plico</div>
+        <p class="hello" style="margin-top:10px">Bonjour, je suis Roland.</p>
+        <p>J'ai créé Plico à Béni Mellal, au Maroc, pour les entreprises et les acheteurs qui travaillent avec les appels
+          d'offres. Une offre est trop souvent écartée pour un détail : une attestation périmée, une caution mal lue, une
+          date manquée. Pas faute de savoir-faire, faute de temps pour tout relire avant le dépôt.</p>
+        <p>Plico ne remplace pas votre expérience. Il lit le dossier, range l'essentiel, vous montre la page, et c'est
+          vous qui décidez.</p>
+        <p>Pendant la bêta, je lis moi-même chaque demande d'accès et chaque retour. Une fonction vous manque, quelque
+          chose ne marche pas comme prévu ? Écrivez-moi : c'est comme ça que Plico avance.</p>
+        <div class="signature">
+          <div><b>Sotissi Roland ZONGO</b><span>Fondateur de Plico · Béni Mellal, Maroc</span></div>
+          <a class="btn btn-ghost" href="mailto:zsrtechnum@gmail.com">Écrire à Roland</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- Demande d'accès -->
   <section class="block access" id="acces">
     <div class="wrap split">
       <div>
         <div class="kicker">Accès à la bêta</div>
         <h2>Essayez Plico sur votre prochain appel d'offres</h2>
-        <p class="lead">Plico est ouvert sur invitation, pour accompagner chaque nouvel utilisateur. Laissez-nous vos
-          coordonnées : nous revenons vers vous rapidement.</p>
+        <p class="lead">J'ouvre les accès un par un, pour accompagner chaque nouvel utilisateur. Dites-moi qui vous
+          êtes et sur quels marchés vous travaillez : je vous réponds personnellement.</p>
         <ol class="next">
           <li><div><b>Vous envoyez votre demande.</b> Deux minutes suffisent.</div></li>
-          <li><div><b>Nous vous répondons par e-mail</b>, avec un lien personnel d'inscription.</div></li>
-          <li><div><b>Vous créez votre compte</b> et importez votre premier dossier.</div></li>
+          <li><div><b>Je vous réponds par e-mail</b>, avec un lien personnel d'inscription.</div></li>
+          <li><div><b>Vous créez votre compte</b> et importez votre premier dossier. Besoin d'un coup de main pour démarrer ? Écrivez-moi.</div></li>
         </ol>
         <p class="has-code" style="margin-top:22px">Il vous faut seulement une adresse e-mail et un navigateur : rien à installer,
           aucune carte bancaire.</p>
@@ -740,7 +831,7 @@
       <div class="form-card">
         <div id="request-area">
           <h3>Demander un accès</h3>
-          <p>Les champs marqués d'un astérisque sont obligatoires.</p>
+          <p>Deux minutes suffisent. Les champs marqués d'un astérisque sont obligatoires.</p>
           <form class="request" id="request-form" novalidate>
             <label>Nom et prénom *<input name="name" autocomplete="name" required minlength="2" maxlength="120"></label>
             <label>E-mail professionnel *<input name="email" type="email" autocomplete="email" required maxlength="320"></label>
@@ -767,7 +858,7 @@
         <div class="sent" id="request-sent" role="status" aria-live="polite">
           <div class="icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
           <h3>Demande envoyée</h3>
-          <p>Merci. Nous examinons votre demande et vous répondons par e-mail à <b id="sent-email"></b>.
+          <p>Merci ! Je lis votre demande et je vous réponds par e-mail à <b id="sent-email"></b>.
             Pensez à regarder dans vos courriers indésirables.</p>
         </div>
       </div>
@@ -787,6 +878,7 @@
         <li><a href="#fonctionnalites">Fonctionnalités</a></li>
         <li><a href="#methode">Prise en main</a></li>
         <li><a href="#tarifs">Tarifs</a></li>
+        <li><a href="#fondateur">Qui est derrière Plico</a></li>
         <li><a href="#questions">Questions fréquentes</a></li>
         <li><a href="/app">Se connecter</a></li>
       </ul>
