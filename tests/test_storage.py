@@ -226,7 +226,7 @@ def test_upload_read_and_delete_with_r2(sample_pdf, tmp_path):
     assert served.status_code == 200 and served.content == sample_pdf.read_bytes()
     assert served.headers["content-type"] == "application/pdf"
 
-    piece = client.post("/api/company-documents", data={"kind": "rc", "label": "Registre"},
+    piece = client.post("/api/company-documents", data={"kind": "registre_commerce", "label": "Registre"},
                         files={"file": ("Registre été.pdf", b"%PDF-1.7 registre", "application/pdf")}).json()
     file = client.get(f"/api/company-documents/{piece['id']}/file")
     assert file.content == b"%PDF-1.7 registre"

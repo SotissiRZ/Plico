@@ -10,6 +10,7 @@ from plico import accounts, actions, jobs, keys, mail, reminders
 from plico.config import Settings
 from plico.db import connect, create_project
 from plico.providers.base import AuthError, TemporaryError
+from plico.storage import LocalStorage
 
 PASSWORD = "mot-de-passe-solide"
 
@@ -40,7 +41,7 @@ class _Worker(jobs.Worker):
     """Worker dont le traitement « fiche » est remplacé par un scénario (succès, panne, bug)."""
 
     def __init__(self, outcomes, pdf_dir):
-        super().__init__(_settings(), pdf_dir, HashEmbedder, None)
+        super().__init__(_settings(), LocalStorage(pdf_dir), HashEmbedder, None)
         self.outcomes = list(outcomes)
 
     def _fiche(self, connection, job):
@@ -99,7 +100,8 @@ def test_upload_is_checked_at_once_then_indexed_by_the_worker(sample_pdf, tmp_pa
     # Ce qui se voit vite est refusé tout de suite, sans tâche ni fichier laissé derrière.
     assert frank.post(f"/api/projects/{pid}/documents", files={"file": ("x.pdf", b"pas un pdf")}).status_code == 422
     assert frank.post(f"/api/projects/{pid}/documents", files={"file": ("v.pdf", b"")}).status_code == 422
-    assert not any((tmp_path / "pdfs" / str(pid) / ".incoming").iterdir())
+    incoming = tmp_path / "pdfs" / str(pid) / ".incoming"
+    assert not incoming.exists() or not any(incoming.iterdir())
 
     with sample_pdf.open("rb") as f:
         response = frank.post(f"/api/projects/{pid}/documents", files={"file": ("rc.pdf", f, "application/pdf")})
@@ -122,13 +124,14 @@ def test_an_unreadable_pdf_fails_for_good_and_its_file_is_removed(tmp_path):
     with fresh_db() as connection:
         user = accounts.create_user(connection, "h@plico.local", PASSWORD)
         project = create_project(connection, name="Illisible", owner_id=user["id"])
-        staged, relative = jobs.stage_upload(tmp_path, project["id"], "scan.pdf")
-        staged.write_bytes(b"%PDF-1.4 abime")
-        job = jobs.enqueue(connection, user["id"], project["id"], "import", {"staged": relative, "filename": "scan.pdf"})
-        jobs.Worker(_settings(), tmp_path, HashEmbedder, None).run_once(connection, job["id"])
+        storage = LocalStorage(tmp_path)
+        staged = jobs.stage_key(project["id"], "scan.pdf")
+        storage.write(staged, b"%PDF-1.4 abime")
+        job = jobs.enqueue(connection, user["id"], project["id"], "import", {"staged": staged, "filename": "scan.pdf"})
+        jobs.Worker(_settings(), storage, HashEmbedder, None).run_once(connection, job["id"])
         failed = jobs.get_job(connection, job["id"])
     assert failed["status"] == "failed" and "PDF" in failed["error"] and failed["attempts"] == 1
-    assert not staged.parent.exists()
+    assert not storage.path(staged).parent.exists()
 
 
 # --- Rappels par e-mail ----------------------------------------------------------------------
