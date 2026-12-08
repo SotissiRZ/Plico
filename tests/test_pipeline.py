@@ -115,8 +115,9 @@ def fresh_db():
     """Base de test vide, au schéma courant. Efface TOUTES les données de TEST_DATABASE_URL.
 
     Si la base est déjà au dernier schéma, on la vide (TRUNCATE, rapide) ; sinon on la reconstruit."""
-    from plico.db import SCHEMA_VERSION
+    from plico.db import SCHEMA_VERSION, close_pools
 
+    close_pools()  # les connexions gardées par le serveur web ne doivent pas survivre à une base reconstruite
     connection = connect(os.environ["TEST_DATABASE_URL"])
     try:
         version = connection.execute("SELECT max(version) FROM schema_migrations").fetchone()[0]

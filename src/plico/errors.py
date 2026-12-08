@@ -6,6 +6,7 @@ l'interface web comme pour la ligne de commande. Les erreurs des fournisseurs d'
 déjà traduites en erreurs communes (plico/providers/base.py) : aucun fournisseur n'est cité ici.
 """
 import psycopg
+from psycopg_pool import PoolTimeout
 
 from plico.providers.base import AuthError, ProviderError, QuotaError, RequestError, TemporaryError
 
@@ -39,6 +40,8 @@ def explain(error: Exception) -> AppError | None:
     """Traduit une erreur connue en AppError ; None si elle est inattendue (bug)."""
     if isinstance(error, AppError):
         return error
+    if isinstance(error, PoolTimeout):  # toutes les connexions sont prises : affluence, pas panne
+        return ServiceUnavailable("Plico est très sollicité en ce moment : réessayez dans un instant.")
     if isinstance(error, psycopg.OperationalError):
         return ServiceUnavailable(
             "La base de données ne répond pas. Vérifiez qu'elle est lancée "

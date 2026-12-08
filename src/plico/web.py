@@ -6,6 +6,7 @@ import mimetypes
 import urllib.parse
 import uuid
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
@@ -274,7 +275,12 @@ def create_app(
             storage = make_storage(settings, pdf_dir)
         except ValueError as error:  # configuration incomplète : refus de démarrer, message clair
             raise AppError(str(error)) from error
-    app = FastAPI(title="Plico")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        store.close_pools()  # arrêt du serveur : les connexions à la base sont rendues proprement
+
+    app = FastAPI(title="Plico", lifespan=lifespan)
     # Taille des requêtes comptée pendant leur lecture (un envoi « par morceaux » n'annonce pas la sienne) :
     # 2 Mo pour chaque route, sauf l'envoi de fichiers (UPLOAD_LIMIT). Posée sur les routes et non sur
     # toute l'application, pour que la vérification de Plico (Content-Length, réponse en français) passe d'abord.
@@ -282,7 +288,9 @@ def create_app(
     models: dict[str, object] = {"embedder": embedder, "generator": generator}
 
     def db() -> Iterator[psycopg.Connection]:
-        with store.connect(settings.database_url) as connection:
+        # Connexion prêtée par la réserve du processus, rendue à la fin de la requête
+        # (validée si tout s'est bien passé, annulée sinon).
+        with store.pooled(settings.database_url, settings.db_pool_size) as connection:
             yield connection
 
     def get_embedder() -> Embedder:
@@ -927,7 +935,7 @@ def create_app(
         def events() -> Iterator[str]:
             # Le flux part après la fin de la requête : il a sa propre connexion à la base.
             try:
-                with store.connect(settings.database_url) as stream_connection:
+                with store.pooled(settings.database_url, settings.db_pool_size) as stream_connection:
                     toolbox = ProjectToolbox(stream_connection, project["id"], embedder,
                                              request.document_id, min(request.k, 12))
                     system = system_instruction(project, toolbox.documents, profile=toolbox.profile)

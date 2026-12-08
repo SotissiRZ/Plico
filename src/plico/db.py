@@ -1,8 +1,12 @@
 """Stockage PostgreSQL : projets, documents, morceaux (vecteurs pgvector + plein texte)."""
 import hashlib
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
+from psycopg_pool import ConnectionPool, PoolTimeout
 from pgvector import Vector
 from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
@@ -29,16 +33,73 @@ CREATE_FIELDS = (*PROJECT_FIELDS, "owner_id")  # le propriétaire est fixé à l
 CONNECT_TIMEOUT_SECONDS = 5
 
 
-def connect(database_url: str) -> psycopg.Connection:
-    # Sans délai maximal, une base arrêtée peut bloquer plus de 40 s sous Windows.
-    connection = psycopg.connect(database_url, connect_timeout=CONNECT_TIMEOUT_SECONDS)
+def _prepare(connection: psycopg.Connection) -> None:
+    """Réglages d'une connexion, faits une fois à son ouverture (et non à chaque requête)."""
     connection.execute("CREATE EXTENSION IF NOT EXISTS vector")
     # Filtrer par projet après une recherche HNSW peut laisser trop peu de résultats :
     # le parcours itératif (pgvector >= 0.8) continue jusqu'à en trouver assez.
     connection.execute("SET hnsw.iterative_scan = relaxed_order")
     connection.commit()
     register_vector(connection)
+
+
+def connect(database_url: str) -> psycopg.Connection:
+    """Une connexion à part (ligne de commande, worker, tests). Le serveur web passe par pool()."""
+    # Sans délai maximal, une base arrêtée peut bloquer plus de 40 s sous Windows.
+    connection = psycopg.connect(database_url, connect_timeout=CONNECT_TIMEOUT_SECONDS)
+    _prepare(connection)
     return connection
+
+
+# --- Réserve de connexions du serveur web ---------------------------------------------
+# Ouvrir une connexion coûte plusieurs allers-retours (et le chiffrement TLS en ligne) : le serveur
+# garde ses connexions ouvertes et les prête à chaque requête. Une seule réserve par base et par
+# processus, ouverte à la première requête : une page qui n'interroge pas la base n'en a pas besoin.
+_pools: dict[str, ConnectionPool] = {}
+_pools_lock = threading.Lock()
+POOL_WAIT_SECONDS = 10  # au-delà, la requête échoue avec un message clair (PoolTimeout -> 503)
+
+
+def pool(database_url: str, max_size: int = 20) -> ConnectionPool:
+    with _pools_lock:
+        existing = _pools.get(database_url)
+        if existing is None or existing.closed:
+            existing = _pools[database_url] = ConnectionPool(
+                database_url, min_size=1, max_size=max(1, max_size), open=False,
+                kwargs={"connect_timeout": CONNECT_TIMEOUT_SECONDS}, configure=_prepare,
+                # Connexion vérifiée avant d'être prêtée : une base redémarrée ne renvoie pas d'erreur.
+                check=ConnectionPool.check_connection,
+                timeout=POOL_WAIT_SECONDS, max_idle=300, name="plico")
+            existing.open(wait=False)
+        return existing
+
+
+@contextmanager
+def pooled(database_url: str, max_size: int = 20) -> Iterator[psycopg.Connection]:
+    """Une connexion de la réserve, rendue à la fin (validée si tout s'est bien passé, annulée sinon).
+
+    Si aucune ne se libère à temps, on distingue l'affluence (PoolTimeout : « très sollicité »)
+    d'une base arrêtée (erreur de connexion : « la base ne répond pas »)."""
+    try:
+        borrowed = pool(database_url, max_size).connection()
+        connection = borrowed.__enter__()
+    except PoolTimeout:
+        psycopg.connect(database_url, connect_timeout=CONNECT_TIMEOUT_SECONDS).close()  # lève si la base est arrêtée
+        raise
+    try:
+        yield connection
+    except BaseException as error:
+        borrowed.__exit__(type(error), error, error.__traceback__)
+        raise
+    borrowed.__exit__(None, None, None)
+
+
+def close_pools() -> None:
+    """Ferme les réserves (arrêt du serveur ; tests, quand la base est reconstruite)."""
+    with _pools_lock:
+        for existing in _pools.values():
+            existing.close()
+        _pools.clear()
 
 
 # --- Migrations ------------------------------------------------------------------

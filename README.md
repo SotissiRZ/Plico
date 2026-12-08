@@ -320,6 +320,7 @@ Caddy n'est pas utilisé : Railway fournit le HTTPS et le nom de domaine.
 | `DATABASE_URL` | Référence à la base, par exemple `${{pgvector.DATABASE_URL}}` (nom du service de la base) |
 | `PLICO_SECURE_COOKIES` | `1` (automatique si `PLICO_PUBLIC_URL` commence par `https://`) |
 | `PLICO_PROXY_HOPS` | `1` (par défaut) : nombre de proxys devant Plico ; voir la vérification de l'étape 5 |
+| `PLICO_DB_POOL_SIZE` | `20` (par défaut) : connexions à la base gardées ouvertes par chaque processus du serveur web |
 | `PLICO_PUBLIC_URL` | L'adresse du site, `https://…` |
 | `PLICO_SECRET_KEY` | Générée avec `python -m plico secret-key` |
 | `TZ` | Le fuseau des heures de rappel et de veille, par exemple `Africa/Ouagadougou` (sinon UTC) |
@@ -418,6 +419,7 @@ Ne sont **pas** collectés directement : le portail marocain des marchés public
 
 ## Production : choix techniques
 
+- **Réserve de connexions** (`plico/db.py`, `psycopg_pool`) : le serveur web garde jusqu'à `PLICO_DB_POOL_SIZE` connexions ouvertes et les prête à chaque requête, au lieu d'en ouvrir une (plusieurs allers-retours, chiffrement TLS) à chaque clic ; chaque connexion est vérifiée avant d'être prêtée, pour survivre à un redémarrage de la base. Si aucune ne se libère en 10 s, la réponse distingue l'affluence (« Plico est très sollicité ») d'une base arrêtée. La suite de tests est passée de 4 min 30 à 1 min 55. La ligne de commande et le worker gardent des connexions directes.
 - **File de tâches dans PostgreSQL** (`plico/jobs.py`) : la requête web vérifie ce qui se voit vite (PDF vide, abîmé ou protégé, taille, quota) puis met la tâche en file et répond `202` ; la page suit `/api/jobs/{id}`. Le worker prend les tâches avec `FOR UPDATE SKIP LOCKED` : plusieurs workers ne prennent jamais la même. Une tâche « en cours » depuis plus de 30 minutes (worker arrêté net) est reprise ; une panne passagère du fournisseur est réessayée une minute plus tard (3 essais au plus) ; une erreur définitive échoue aussitôt, avec le message que verrait l'utilisateur. Pas de Redis ni d'autre service : PostgreSQL suffit à cette échelle.
 - **Rappels** (`plico/reminders.py`) : chaque jour après `PLICO_REMINDER_HOUR`, un e-mail par compte qui a des échéances en retard ou dans les 3 jours (désactivable dans « Mon compte »). La table `reminder_log` garantit un seul envoi par jour, même après un redémarrage. SMTP avec STARTTLS, ou API de Brevo.
 - **Clé d'IA personnelle** (`plico/keys.py`) : vérifiée par un petit appel, puis chiffrée (Fernet) avec `PLICO_SECRET_KEY`, qui n'est que dans la configuration : une copie de la base seule ne livre aucune clé, et elle n'est jamais renvoyée au navigateur (4 derniers caractères seulement). Elle ne sert qu'à la génération ; la recherche garde le modèle de Plico, car tout l'index doit venir d'un seul modèle. Fournisseurs à adresse connue seulement : une adresse libre permettrait d'amener le serveur à appeler n'importe quelle machine, y compris de son réseau interne. Avec sa clé, pas de quota de requêtes à l'IA ; une clé refusée donne un message qui parle de *sa* clé.
