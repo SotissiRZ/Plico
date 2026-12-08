@@ -54,6 +54,7 @@ HOUSEKEEPING = (
     "DELETE FROM sessions WHERE expires_at < now()",
     "DELETE FROM password_resets WHERE expires_at < now() - interval '1 day'",
     "DELETE FROM access_requests WHERE handled_at < now() - interval '90 days'",
+    "DELETE FROM rate_limits WHERE expires_at < now()",
 )
 _COLUMNS = "id, user_id, project_id, kind, status, result, error, attempts, created_at, started_at, finished_at"
 

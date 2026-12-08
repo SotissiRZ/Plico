@@ -130,8 +130,10 @@ def recent_audit(connection: psycopg.Connection, limit: int = 100, user_id: int 
 class RateLimiter:
     """Au plus `limit` requêtes par `window` secondes pour une même clé (adresse IP…), en mémoire.
 
-    Freine les robots qui essaient des mots de passe, des codes d'invitation ou des e-mails en masse.
-    Un seul processus serveur : suffisant ici (à déplacer dans la base, ou dans Redis, au-delà)."""
+    Réservé au frein général contre l'inondation de requêtes, vérifié à chaque requête : le garder en
+    mémoire évite une écriture en base par clic. Avec plusieurs processus, chacun compte de son côté
+    (la limite est multipliée d'autant), ce qui reste acceptable pour ce frein grossier. Les freins
+    sensibles (connexion, inscription, mot de passe) sont partagés, dans la base : SharedRateLimiter."""
 
     def __init__(self, limit: int, window: float, message: str):
         self.limit, self.window, self.message = limit, window, message
@@ -152,6 +154,50 @@ class RateLimiter:
             if len(self.hits) > 50_000:  # mémoire bornée : on oublie les plus anciens
                 for old in list(self.hits)[:10_000]:
                     self.hits.pop(old, None)
+
+
+# Fenêtre glissante approchée : la fenêtre est découpée en 15 tranches, et on additionne celles
+# des `window` dernières secondes. Les compteurs sont dans la base : tous les processus du serveur
+# les partagent, et un redémarrage ne les remet pas à zéro.
+_BUCKETS_PER_WINDOW = 15
+
+
+def _key_hash(scope: str, key: str) -> str:
+    """La clé (adresse IP, e-mail) n'est jamais gardée en clair."""
+    return hashlib.sha256(f"{scope}:{key}".encode()).hexdigest()
+
+
+def _count(connection: psycopg.Connection, scope: str, key_hash: str, window: float) -> int:
+    step = max(1, int(window // _BUCKETS_PER_WINDOW))
+    return connection.execute(
+        "SELECT coalesce(sum(hits), 0) FROM rate_limits WHERE scope = %s AND key_hash = %s "
+        "AND bucket > floor(extract(epoch FROM now()) / %s)::bigint - %s",
+        (scope, key_hash, step, _BUCKETS_PER_WINDOW)).fetchone()[0]
+
+
+def _hit(connection: psycopg.Connection, scope: str, key_hash: str, window: float) -> None:
+    step = max(1, int(window // _BUCKETS_PER_WINDOW))
+    connection.execute(
+        "INSERT INTO rate_limits (scope, key_hash, bucket, expires_at) "
+        "VALUES (%s, %s, floor(extract(epoch FROM now()) / %s)::bigint, now() + make_interval(secs => %s)) "
+        "ON CONFLICT (scope, key_hash, bucket) DO UPDATE SET hits = rate_limits.hits + 1",
+        (scope, key_hash, step, window + step))
+
+
+class SharedRateLimiter:
+    """Au plus `limit` essais par `window` secondes pour une même clé, compté dans la base."""
+
+    def __init__(self, scope: str, limit: int, window: float, message: str):
+        self.scope, self.limit, self.window, self.message = scope, limit, window, message
+
+    def check(self, connection: psycopg.Connection, key: str | None) -> None:
+        if not key:
+            return
+        key_hash = _key_hash(self.scope, key)
+        if _count(connection, self.scope, key_hash, self.window) >= self.limit:
+            raise AppError(self.message, 429)
+        _hit(connection, self.scope, key_hash, self.window)
+        connection.commit()  # compté même si la suite de la requête échoue (mauvais mot de passe…)
 
 
 # --- Utilisateurs ---------------------------------------------------------------------------
@@ -208,44 +254,39 @@ def claim_orphans(connection: psycopg.Connection, user_id: int) -> int:
 class LoginThrottle:
     """Après 5 échecs pour un même e-mail en 15 minutes, on refuse pendant 15 minutes.
 
-    En mémoire : suffisant pour un seul processus serveur (à déplacer dans la base si on en lance
-    plusieurs)."""
+    Compté dans la base : partagé par tous les processus du serveur, et un redémarrage ne remet
+    pas le compteur à zéro."""
 
-    def __init__(self):
-        self.failures: dict[str, list[float]] = {}
-        self.lock = threading.Lock()
+    scope = "echecs_connexion"
 
-    def check(self, email: str) -> None:
-        with self.lock:
-            recent = [t for t in self.failures.get(email, []) if time.monotonic() - t < FAILURE_WINDOW_SECONDS]
-            self.failures[email] = recent
-        if len(recent) >= MAX_FAILURES:
+    def check(self, connection: psycopg.Connection, email: str) -> None:
+        if _count(connection, self.scope, _key_hash(self.scope, email), FAILURE_WINDOW_SECONDS) >= MAX_FAILURES:
             raise AppError("Trop de tentatives de connexion : réessayez dans 15 minutes.", 429)
 
-    def fail(self, email: str) -> None:
-        with self.lock:
-            self.failures.setdefault(email, []).append(time.monotonic())
+    def fail(self, connection: psycopg.Connection, email: str) -> None:
+        _hit(connection, self.scope, _key_hash(self.scope, email), FAILURE_WINDOW_SECONDS)
+        connection.commit()  # gardé même si la requête se termine en erreur
 
-    def success(self, email: str) -> None:
-        with self.lock:
-            self.failures.pop(email, None)
+    def success(self, connection: psycopg.Connection, email: str) -> None:
+        connection.execute("DELETE FROM rate_limits WHERE scope = %s AND key_hash = %s",
+                           (self.scope, _key_hash(self.scope, email)))
 
 
 def authenticate(connection: psycopg.Connection, email: str, password: str, throttle: LoginThrottle,
                  ip: str | None = None) -> dict:
     email = email.strip().lower()[:320]
-    throttle.check(email)
+    throttle.check(connection, email)
     row = connection.execute("SELECT id, password_hash, disabled_at FROM users WHERE lower(email) = %s",
                              (email,)).fetchone()
     if not check_password(password[:MAX_PASSWORD_CHARS], row[1] if row else _DUMMY_HASH) or row is None:
-        throttle.fail(email)
+        throttle.fail(connection, email)
         if row:
             audit(connection, "connexion_refusee", row[0], detail="mot de passe incorrect", ip=ip)
         raise AppError("E-mail ou mot de passe incorrect.", 401)  # sans dire lequel des deux
     if row[2] is not None:  # désactivé par l'administrateur : seulement après le bon mot de passe
         audit(connection, "connexion_refusee", row[0], detail="compte désactivé", ip=ip)
         raise AppError("Ce compte est désactivé. Contactez l'administrateur de Plico.", 403)
-    throttle.success(email)
+    throttle.success(connection, email)
     connection.execute("UPDATE users SET last_login_at = now() WHERE id = %s", (row[0],))
     connection.commit()
     audit(connection, "connexion", row[0], ip=ip)

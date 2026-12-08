@@ -147,7 +147,12 @@ def test_login_logout_throttling_and_password_change(tmp_path):
         visitor.post("/api/auth/login", json=wrong)
     assert visitor.post("/api/auth/login", json={**wrong, "password": "mot-de-passe-solide"}).status_code == 429
 
-    app, client_class = _app(tmp_path)  # nouveau serveur : compteur d'échecs remis à zéro
+    # Compteur dans la base : un autre processus du serveur (ou un redémarrage) bloque aussi.
+    app, client_class = _app(tmp_path)
+    assert client_class(app).post("/api/auth/login", json={**wrong, "password": "mot-de-passe-solide"}).status_code == 429
+    with connect(os.environ["TEST_DATABASE_URL"]) as connection:  # les 15 minutes sont passées
+        assert connection.execute("SELECT count(*) FROM rate_limits WHERE key_hash LIKE '%carla%'").fetchone()[0] == 0  # empreintes seulement
+        connection.execute("DELETE FROM rate_limits WHERE scope = 'echecs_connexion'")
     laptop, phone = _logged_in(app, client_class, "carla@plico.local"), _logged_in(app, client_class, "carla@plico.local")
     cookie = laptop.cookies.get("plico_session")
     assert cookie and len(cookie) > 30

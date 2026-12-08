@@ -568,7 +568,22 @@ CREATE INDEX access_requests_recent_idx ON access_requests (status, created_at D
 """
 
 
-SCHEMA_VERSION = 18  # dernière migration : à tenir à jour avec la liste ci-dessous
+MIGRATION_19_RATE_LIMITS = """
+-- Freins anti-abus partagés par tous les processus du serveur (et qui survivent à un redémarrage).
+-- Compteurs par tranche de temps ; la clé (adresse IP, e-mail) n'est gardée que sous forme d'empreinte.
+CREATE TABLE rate_limits (
+    scope TEXT NOT NULL,           -- connexion, inscription, echecs_connexion…
+    key_hash TEXT NOT NULL,        -- sha256 de la clé
+    bucket BIGINT NOT NULL,        -- numéro de la tranche de temps
+    hits INT NOT NULL DEFAULT 1,
+    expires_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (scope, key_hash, bucket)
+);
+CREATE INDEX rate_limits_expires_idx ON rate_limits (expires_at);
+"""
+
+
+SCHEMA_VERSION = 19  # dernière migration : à tenir à jour avec la liste ci-dessous
 
 
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
@@ -592,6 +607,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (16, MIGRATION_16_EMAIL_ALERTS),
         (17, MIGRATION_17_ACCOUNT_SECURITY),
         (18, MIGRATION_18_ACCESS_REQUESTS),
+        (19, MIGRATION_19_RATE_LIMITS),
     ]
     assert migrations[-1][0] == SCHEMA_VERSION
     connection.execute(

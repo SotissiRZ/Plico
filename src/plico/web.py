@@ -326,11 +326,11 @@ def create_app(
     throttle = accounts.LoginThrottle()
     limits = settings.limits
     # Freins contre les robots : par adresse IP, sur les routes publiques sensibles, et en général.
-    login_limit = accounts.RateLimiter(30, 900, "Trop de tentatives de connexion depuis cette adresse : réessayez dans 15 minutes.")
-    signup_limit = accounts.RateLimiter(10, 3600, "Trop d'inscriptions depuis cette adresse : réessayez dans une heure.")
-    forgot_limit = accounts.RateLimiter(5, 3600, "Trop de demandes depuis cette adresse : réessayez dans une heure.")
-    reset_limit = accounts.RateLimiter(10, 3600, "Trop d'essais depuis cette adresse : réessayez dans une heure.")
-    request_limit = accounts.RateLimiter(5, 3600, "Trop de demandes depuis cette adresse : réessayez dans une heure.")
+    login_limit = accounts.SharedRateLimiter("connexion", 30, 900, "Trop de tentatives de connexion depuis cette adresse : réessayez dans 15 minutes.")
+    signup_limit = accounts.SharedRateLimiter("inscription", 10, 3600, "Trop d'inscriptions depuis cette adresse : réessayez dans une heure.")
+    forgot_limit = accounts.SharedRateLimiter("oubli", 5, 3600, "Trop de demandes depuis cette adresse : réessayez dans une heure.")
+    reset_limit = accounts.SharedRateLimiter("reinitialisation", 10, 3600, "Trop d'essais depuis cette adresse : réessayez dans une heure.")
+    request_limit = accounts.SharedRateLimiter("demande_acces", 5, 3600, "Trop de demandes depuis cette adresse : réessayez dans une heure.")
     email_enabled = bool(settings.brevo_api_key or settings.smtp_host)
     https_only = settings.secure_cookies or settings.public_url.startswith("https://")
     global_limit = accounts.RateLimiter(1500, 300, "Trop de requêtes : patientez quelques minutes.")
@@ -552,7 +552,7 @@ def create_app(
     @app.post("/api/access-requests", status_code=202)
     def request_access(body: AccessRequestCreate, background: BackgroundTasks, request: Request,
                        connection=Depends(db)) -> dict:
-        request_limit.check(client_ip(request))
+        request_limit.check(connection, client_ip(request))
         if not body.accept_privacy:
             raise AppError("Acceptez la politique de confidentialité pour envoyer la demande.", 422)
         received = {"ok": True}  # même réponse dans tous les cas : rien n'est révélé sur les comptes
@@ -575,7 +575,7 @@ def create_app(
 
     @app.post("/api/auth/signup", status_code=201)
     def signup(body: SignupRequest, request: Request, connection=Depends(db)) -> JSONResponse:
-        signup_limit.check(client_ip(request))
+        signup_limit.check(connection, client_ip(request))
         user = accounts.sign_up(connection, body.email, body.password, body.invitation, body.accept_terms)
         accounts.audit(connection, "inscription", user["id"], ip=client_ip(request))
         token = accounts.open_session(connection, user["id"], request.headers.get("user-agent"), client_ip(request))
@@ -583,7 +583,7 @@ def create_app(
 
     @app.post("/api/auth/login")
     def login(body: LoginRequest, request: Request, connection=Depends(db)) -> JSONResponse:
-        login_limit.check(client_ip(request))
+        login_limit.check(connection, client_ip(request))
         user = accounts.authenticate(connection, body.email, body.password, throttle, client_ip(request))
         token = accounts.open_session(connection, user["id"], request.headers.get("user-agent"), client_ip(request))
         return with_session(jsonable(user), token)
@@ -600,7 +600,7 @@ def create_app(
         """Toujours la même réponse, et l'e-mail part APRÈS elle : ni le message ni le temps de
         réponse ne disent si l'adresse a un compte. Le jeton est dans le # du lien : le navigateur
         ne l'envoie jamais au serveur dans l'adresse (ni journaux ni en-tête Referer)."""
-        forgot_limit.check(client_ip(request))
+        forgot_limit.check(connection, client_ip(request))
         found = accounts.request_password_reset(connection, body.email)
         if found is not None:
             user, token = found
@@ -612,9 +612,9 @@ def create_app(
     @app.post("/api/auth/reset")
     def reset(body: ResetRequest, request: Request, connection=Depends(db)) -> JSONResponse:
         """Nouveau mot de passe, puis connexion directe (les autres sessions sont fermées)."""
-        reset_limit.check(client_ip(request))
+        reset_limit.check(connection, client_ip(request))
         user = accounts.reset_password(connection, body.token, body.password)  # refusé si le compte est désactivé
-        throttle.success(user["email"])  # les échecs de connexion passés ne bloquent plus
+        throttle.success(connection, user["email"])  # les échecs de connexion passés ne bloquent plus
         accounts.audit(connection, "mot_de_passe_reinitialise", user["id"], ip=client_ip(request))
         token = accounts.open_session(connection, user["id"], request.headers.get("user-agent"), client_ip(request))
         return with_session(jsonable(user), token)
