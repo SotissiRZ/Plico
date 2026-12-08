@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="Plico">
+  <!-- Le « P » de Plico, dont le coin est plié : le pli, l'offre remise sous enveloppe. -->
+  <defs><linearGradient id="plico-bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#2f6bff"/><stop offset="1" stop-color="#1a3fae"/></linearGradient></defs>
+  <rect width="48" height="48" rx="12" fill="url(#plico-bg)"/>
+  <path fill="#fff" fill-rule="evenodd" d="M14 10h13.5A9.5 9.5 0 0 1 37 19.5V22l-8 8h-8v6.5A1.5 1.5 0 0 1 19.5 38h-4A1.5 1.5 0 0 1 14 36.5ZM21 16.5v7h6a3.5 3.5 0 0 0 0-7Z"/>
+  <path fill="#ffb21e" d="M37 22l-8 8v-5.5a2.5 2.5 0 0 1 2.5-2.5Z"/>
+</svg>

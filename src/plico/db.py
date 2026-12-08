@@ -485,7 +485,29 @@ CREATE INDEX audit_log_user_idx ON audit_log (user_id, created_at DESC);
 """
 
 
-SCHEMA_VERSION = 17  # dernière migration : à tenir à jour avec la liste ci-dessous
+MIGRATION_18_ACCESS_REQUESTS = """
+-- Demandes d'accès envoyées depuis la page d'accueil (bêta sur invitation).
+CREATE TABLE access_requests (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,           -- en minuscules
+    organization TEXT,
+    profile TEXT NOT NULL CHECK (profile IN ('entreprise', 'acheteur', 'autre')),
+    country TEXT,
+    message TEXT,
+    ip TEXT,
+    status TEXT NOT NULL DEFAULT 'nouvelle' CHECK (status IN ('nouvelle', 'invitee', 'refusee')),
+    invitation_id BIGINT REFERENCES invitations(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    handled_at TIMESTAMPTZ
+);
+-- Une seule demande en attente par adresse : les envois répétés ne s'empilent pas.
+CREATE UNIQUE INDEX access_requests_pending_idx ON access_requests (email) WHERE status = 'nouvelle';
+CREATE INDEX access_requests_recent_idx ON access_requests (status, created_at DESC);
+"""
+
+
+SCHEMA_VERSION = 18  # dernière migration : à tenir à jour avec la liste ci-dessous
 
 
 def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
@@ -508,6 +530,7 @@ def init_schema(connection: psycopg.Connection, dimension: int) -> list[int]:
         (15, MIGRATION_15_SEVERAL_DOCUMENTS_PER_PIECE),
         (16, MIGRATION_16_EMAIL_ALERTS),
         (17, MIGRATION_17_ACCOUNT_SECURITY),
+        (18, MIGRATION_18_ACCESS_REQUESTS),
     ]
     assert migrations[-1][0] == SCHEMA_VERSION
     connection.execute(

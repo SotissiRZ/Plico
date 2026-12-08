@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from plico import accounts, actions, alerts, dossier, jobs, veille
+from plico import access, accounts, actions, alerts, dossier, jobs, veille
 from plico import db as store
 from plico.agent import ProjectToolbox, run_agent, system_instruction
 from plico.answer import Generator
@@ -54,6 +54,7 @@ FIELD_LABELS = {
     "title": "Titre", "content": "Texte", "decision": "Décision", "signatory": "Signataire",
     "description": "Présentation", "email": "E-mail", "password": "Mot de passe",
     "invitation": "Code d'invitation", "current": "Mot de passe actuel", "new": "Nouveau mot de passe",
+    "company": "Organisation", "profile": "Profil", "country": "Pays", "message": "Message",
 }
 
 
@@ -163,6 +164,17 @@ class AccountDelete(BaseModel):
     password: str = Field(min_length=1, max_length=200)
 
 
+class AccessRequestCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    email: str = Field(min_length=3, max_length=320)
+    company: str = Field(default="", max_length=160)  # « organization » désigne déjà le maître d'ouvrage
+    profile: Literal["entreprise", "acheteur", "autre"]
+    country: str = Field(default="", max_length=80)
+    message: str = Field(default="", max_length=2000)
+    accept_privacy: bool = False
+    website: str = Field(default="", max_length=200)  # champ piège, invisible : seul un robot le remplit
+
+
 class InvitationCreate(BaseModel):
     note: str = Field(default="", max_length=200)
     days: int = Field(default=accounts.INVITATION_DAYS, ge=1, le=90)
@@ -232,7 +244,7 @@ def _send_quietly(settings: Settings, to: str, subject: str, body: str) -> None:
     try:
         send_mail(settings, to, subject, body)
     except Exception:
-        log.exception("E-mail de réinitialisation non envoyé")
+        log.exception("E-mail non envoyé (%s)", subject)
 
 
 def _ndjson(event: dict) -> str:
@@ -302,6 +314,8 @@ def create_app(
     signup_limit = accounts.RateLimiter(10, 3600, "Trop d'inscriptions depuis cette adresse : réessaie dans une heure.")
     forgot_limit = accounts.RateLimiter(5, 3600, "Trop de demandes depuis cette adresse : réessaie dans une heure.")
     reset_limit = accounts.RateLimiter(10, 3600, "Trop d'essais depuis cette adresse : réessaie dans une heure.")
+    request_limit = accounts.RateLimiter(5, 3600, "Trop de demandes depuis cette adresse : réessayez dans une heure.")
+    email_enabled = bool(settings.brevo_api_key or settings.smtp_host)
     global_limit = accounts.RateLimiter(1500, 300, "Trop de requêtes : patiente quelques minutes.")
 
     def client_ip(request: Request) -> str | None:
@@ -476,8 +490,59 @@ def create_app(
         return FileResponse(STATIC_DIR / pages[page])
 
     @app.get("/", include_in_schema=False)
-    def index() -> FileResponse:
+    def home(request: Request) -> FileResponse:
+        """Visiteur : la page de présentation. Compte connecté : directement l'application."""
+        token = request.cookies.get(SESSION_COOKIE)
+        if token:
+            try:
+                with store.connect(settings.database_url) as connection:
+                    if accounts.session_user(connection, token):
+                        return FileResponse(STATIC_DIR / "index.html")
+            except psycopg.Error:
+                return FileResponse(STATIC_DIR / "index.html")  # l'application explique la panne
+        return FileResponse(STATIC_DIR / "landing.html")
+
+    @app.get("/app", include_in_schema=False)
+    def application() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
+
+    ASSETS = {"logo.svg": "image/svg+xml", "favicon.svg": "image/svg+xml"}
+
+    @app.get("/assets/{name}", include_in_schema=False)
+    def asset(name: str) -> FileResponse:
+        if name not in ASSETS:
+            raise HTTPException(404, "Introuvable")
+        return FileResponse(STATIC_DIR / name, media_type=ASSETS[name],
+                            headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon() -> FileResponse:
+        return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
+    @app.get("/robots.txt", include_in_schema=False)
+    def robots() -> Response:
+        # La page d'accueil et les pages légales peuvent être indexées ; l'application, jamais.
+        return Response("User-agent: *\nAllow: /$\nAllow: /legal/\nDisallow: /app\nDisallow: /api/\n",
+                        media_type="text/plain")
+
+    # --- Demandes d'accès (page d'accueil, sans compte) --------------------------------
+
+    @app.post("/api/access-requests", status_code=202)
+    def request_access(body: AccessRequestCreate, background: BackgroundTasks, request: Request,
+                       connection=Depends(db)) -> dict:
+        request_limit.check(client_ip(request))
+        if not body.accept_privacy:
+            raise AppError("Acceptez la politique de confidentialité pour envoyer la demande.", 422)
+        received = {"ok": True}  # même réponse dans tous les cas : rien n'est révélé sur les comptes
+        if body.website:
+            return received
+        created = access.create_request(connection, body.name, body.email, body.company, body.profile,
+                                        body.country, body.message, client_ip(request))
+        if created:
+            subject, text = access.admin_email(created)
+            for row in connection.execute("SELECT email FROM users WHERE is_admin AND disabled_at IS NULL"):
+                background.add_task(_send_quietly, settings, row[0], subject, text)
+        return received
 
     # --- Inscription, connexion, compte ---------------------------------------------
 
@@ -539,7 +604,7 @@ def create_app(
                 "pages_total": accounts.total_pages(connection, user["id"]),
                 "limits": None if user["is_admin"] else limits,
                 "ai_key": key_info(user), "ai_key_enabled": bool(settings.secret_key),
-                "ai_providers": ALLOWED_PROVIDERS, "email_enabled": bool(settings.smtp_host)}
+                "ai_providers": ALLOWED_PROVIDERS, "email_enabled": email_enabled}
 
     @app.patch("/api/me")
     def account_settings(body: AccountSettings, user=Depends(current_user), connection=Depends(db)) -> dict:
@@ -637,6 +702,31 @@ def create_app(
     @app.get("/api/admin/audit")
     def admin_audit(_admin=Depends(admin_user), connection=Depends(db)) -> dict:
         return {"events": accounts.recent_audit(connection, 200), "labels": accounts.AUDIT_EVENTS}
+
+    @app.get("/api/admin/access-requests")
+    def access_requests(_admin=Depends(admin_user), connection=Depends(db)) -> dict:
+        return {"requests": access.list_requests(connection), "profiles": access.PROFILES,
+                "email_enabled": email_enabled}
+
+    @app.post("/api/admin/access-requests/{request_id}/invite")
+    def accept_request(request_id: int, request: Request, admin=Depends(admin_user), connection=Depends(db)) -> dict:
+        found, code = access.invite(connection, request_id, admin["id"])
+        accounts.audit(connection, "invitation_creee", None, admin["id"], f"demande d'accès de {found['email']}",
+                       client_ip(request))
+        link = f"{settings.public_url}/app#/inscription/{code}"
+        subject, text = access.invitation_email(found, link, accounts.INVITATION_DAYS)
+        try:
+            emailed = send_mail(settings, found["email"], subject, text)
+        except Exception:
+            log.exception("Invitation non envoyée à %s", found["email"])
+            emailed = False
+        # Le lien n'est montré qu'ici : à transmettre soi-même s'il n'est pas parti par e-mail.
+        return {"emailed": emailed, "email": found["email"], "code": code, "link": link}
+
+    @app.post("/api/admin/access-requests/{request_id}/decline")
+    def decline_request(request_id: int, _admin=Depends(admin_user), connection=Depends(db)) -> dict:
+        access.decline(connection, request_id)
+        return {"declined": request_id}
 
     @app.get("/api/admin/invitations")
     def invitations(_admin=Depends(admin_user), connection=Depends(db)) -> list[dict]:
@@ -941,7 +1031,7 @@ def create_app(
         return {"matches": veille.matches(connection, user["id"]), "sources": veille.source_status(connection),
                 "settings": {"enabled": profile["watch_enabled"], "countries": profile["watch_countries"],
                              "keywords": profile["watch_keywords"], "email": profile["watch_email"]},
-                "email_enabled": bool(settings.smtp_host),
+                "email_enabled": email_enabled,
                 "has_profile": bool(veille.watch_text(profile).strip()), "countries": list(veille.COUNTRIES),
                 "alerts": {"address": alerts.alert_address(settings, alerts.ensure_token(connection, user["id"]))
                            if settings.alert_address else None,

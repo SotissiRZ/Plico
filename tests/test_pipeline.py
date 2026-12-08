@@ -133,7 +133,7 @@ def fresh_db():
         connection.execute("TRUNCATE " + ", ".join(f'"{t}"' for t in tables) + " RESTART IDENTITY CASCADE")
         connection.commit()
         return connection
-    connection.execute("DROP TABLE IF EXISTS audit_log, alert_emails, task_providers, company_documents, notice_matches, "
+    connection.execute("DROP TABLE IF EXISTS access_requests, audit_log, alert_emails, task_providers, company_documents, notice_matches, "
                        "notices, source_state, password_resets, reminder_log, jobs, usage_events, profiles, invitations, "
                        "sessions, company_profile, drafts, tasks, proposals, index_info, fiches, messages, conversations, "
                        "chunks, documents, projects, users, schema_migrations CASCADE")
@@ -177,7 +177,7 @@ def test_hybrid_search_reingest_and_project_isolation(sample_pdf):
 @needs_db
 def test_migration_moves_old_documents_into_a_project():
     with connect(os.environ["TEST_DATABASE_URL"]) as connection:
-        connection.execute("DROP TABLE IF EXISTS audit_log, alert_emails, task_providers, company_documents, notice_matches, notices, source_state, password_resets, reminder_log, jobs, usage_events, profiles, invitations, sessions, company_profile, "
+        connection.execute("DROP TABLE IF EXISTS access_requests, audit_log, alert_emails, task_providers, company_documents, notice_matches, notices, source_state, password_resets, reminder_log, jobs, usage_events, profiles, invitations, sessions, company_profile, "
                        "drafts, tasks, proposals, index_info, fiches, messages, conversations, chunks, documents, "
                        "projects, users, schema_migrations CASCADE")
         # Schéma d'avant les projets, avec un document déjà indexé.
@@ -187,7 +187,7 @@ def test_migration_moves_old_documents_into_a_project():
         )
         connection.commit()
 
-        assert init_schema(connection, DIM) == list(range(1, 18))
+        assert init_schema(connection, DIM) == list(range(1, 19))
         projects = list_projects(connection)
         assert [p["name"] for p in projects] == ["Documents importés"]
         assert projects[0]["document_count"] == 1
