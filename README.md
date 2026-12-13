@@ -43,7 +43,7 @@
 | 4b. Actions | Rédaction de documents (export Word), aide au go / no-go, profil de l'entreprise | Fait |
 | 5a. Comptes | Invitations, connexion, cloisonnement par compte, quotas, suppression du compte | Fait |
 | 5b. Production | Image Docker, HTTPS, traitements en arrière-plan, rappels par e-mail, sauvegardes, clé d'IA personnelle | Fait |
-| 5c. Mise en ligne | Railway (application, worker, sauvegarde planifiée), fichiers dans Cloudflare R2, e-mails par Brevo | Application et worker en ligne sur Railway, e-mails par Brevo, sauvegarde de la base chaque nuit dans R2 (restauration vérifiée) ; PDF à passer dans R2 |
+| 5c. Mise en ligne | Railway (application, worker, sauvegarde planifiée), fichiers dans Cloudflare R2, e-mails par Brevo | Application et worker en ligne sur Railway, fichiers dans R2, e-mails par Brevo, sauvegarde de la base chaque nuit dans R2 (restauration vérifiée) |
 | 6a. Veille : collecte et tri | Avis en ligne (Banque mondiale, Quotidien du Burkina), tri par compte, page Veille | Fait |
 | 6b. Veille : récapitulatif | E-mail du matin, « Créer le projet » depuis un avis | Fait |
 | 6c. Dossier de réponse | Pièces permanentes, assemblage, « prêt à déposer » (dépôt par l'utilisateur) | Fait |
@@ -324,7 +324,7 @@ Caddy n'est pas utilisé : Railway fournit le HTTPS et le nom de domaine.
 
 **Démarrage en un seul service (essai, sans R2 ni Brevo).** `railway.json`, à la racine, est la configuration lue par défaut : un service unique fait tourner l'application ET le worker (sans `--no-worker`), avec un disque Railway monté sur `/app/data` pour les PDF (`PLICO_STORAGE=local`, et `RAILWAY_RUN_UID=0` pour que le conteneur puisse écrire sur ce disque). Pas d'e-mails : les liens d'invitation et de mot de passe s'affichent dans l'administration ou dans le journal. Pas de sauvegarde automatique vers R2 : activer les sauvegardes du disque de la base dans Railway en attendant. Pour passer à la configuration complète ci-dessous, créer R2 et Brevo, puis régler sur ce service *Config file path* : `railway/app.json`, ajouter les services `worker` et `backup`, et passer `PLICO_STORAGE` à `s3` (les PDF déjà déposés sont à recopier dans R2).
 
-**1. Cloudflare R2.** Créer deux buckets **privés** (aucun accès public : Plico sert lui-même les fichiers, après avoir vérifié le compte) : `plico` pour les fichiers, `plico-sauvegardes` pour les sauvegardes. Pour des dossiers de clients, choisir la juridiction ou la localisation Europe. Créer un jeton d'API R2 « Lecture et écriture d'objets » limité à ces deux buckets, et noter l'identifiant de clé, le secret et l'adresse `https://<id-du-compte>.r2.cloudflarestorage.com`.
+**1. Cloudflare R2.** Créer deux buckets **privés** (aucun accès public : Plico sert lui-même les fichiers, après avoir vérifié le compte) : `plico` pour les fichiers, `plico-sauvegardes` pour les sauvegardes. Pour des dossiers de clients, choisir la juridiction ou la localisation Europe, la même pour les deux : un bucket sous juridiction UE répond à une autre adresse (`https://<id-du-compte>.eu.r2.cloudflarestorage.com`). Créer un jeton d'API R2 « Lecture et écriture d'objets » limité à ces deux buckets, et noter l'identifiant de clé, le secret et l'adresse `https://<id-du-compte>.r2.cloudflarestorage.com`.
 
 **2. Brevo.** Créer un compte, authentifier le domaine d'envoi (enregistrements SPF, DKIM et DMARC dans le DNS, sinon les e-mails finissent en indésirables), puis créer une clé d'API.
 
