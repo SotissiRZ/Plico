@@ -43,7 +43,7 @@
 | 4b. Actions | Rédaction de documents (export Word), aide au go / no-go, profil de l'entreprise | Fait |
 | 5a. Comptes | Invitations, connexion, cloisonnement par compte, quotas, suppression du compte | Fait |
 | 5b. Production | Image Docker, HTTPS, traitements en arrière-plan, rappels par e-mail, sauvegardes, clé d'IA personnelle | Fait |
-| 5c. Mise en ligne | Railway (application, worker, sauvegarde planifiée), fichiers dans Cloudflare R2, e-mails par Brevo | Prêt ; déploiement à faire |
+| 5c. Mise en ligne | Railway (application, worker, sauvegarde planifiée), fichiers dans Cloudflare R2, e-mails par Brevo | Application et worker en ligne sur Railway, e-mails par Brevo ; R2 et sauvegardes planifiées à faire |
 | 6a. Veille : collecte et tri | Avis en ligne (Banque mondiale, Quotidien du Burkina), tri par compte, page Veille | Fait |
 | 6b. Veille : récapitulatif | E-mail du matin, « Créer le projet » depuis un avis | Fait |
 | 6c. Dossier de réponse | Pièces permanentes, assemblage, « prêt à déposer » (dépôt par l'utilisateur) | Fait |
@@ -328,7 +328,7 @@ Caddy n'est pas utilisé : Railway fournit le HTTPS et le nom de domaine.
 
 **2. Brevo.** Créer un compte, authentifier le domaine d'envoi (enregistrements SPF, DKIM et DMARC dans le DNS, sinon les e-mails finissent en indésirables), puis créer une clé d'API.
 
-**3. Railway.** Nouveau projet ; ajouter la base avec le modèle « pgvector » ; ajouter trois services depuis le dépôt GitHub, et pour chacun, dans *Settings*, régler *Config file path* : `railway/app.json`, `railway/worker.json`, `railway/backup.json`. Choisir une région en Europe. Dans *Networking* du service `app` : générer un domaine `*.up.railway.app` ou ajouter le sien (enregistrement CNAME).
+**3. Railway.** Nouveau projet ; ajouter la base avec le modèle « pgvector » ; ajouter trois services depuis le dépôt GitHub, et pour chacun, dans *Settings*, régler *Config file path* : `railway/app.json`, `railway/worker.json`, `railway/backup.json`. Choisir une région en Europe. Dans *Networking* du service `app` : générer un domaine `*.up.railway.app` ou ajouter le sien : Railway donne un enregistrement CNAME (trafic) et un TXT (`_railway-verify`, vérification) à créer dans le DNS. Chez Cloudflare, laisser le CNAME en « DNS only » (nuage gris) : Plico fait confiance à un seul proxy pour lire l'adresse des visiteurs. Régler ensuite `PLICO_PUBLIC_URL` sur ce domaine.
 
 **4. Variables**, communes aux trois services (*Shared Variables*) :
 
