@@ -108,6 +108,16 @@
   /* Champ avec son intitulé (label en colonne) : c'est le label qui partage la ligne, pas le champ. */
   .field-row > .field { flex: 1 1 180px; min-width: 0; }
   .field-row > .field input { flex: none; width: 100%; }
+  /* Champ de mot de passe avec l'œil « afficher / masquer » (voir addPasswordEyes dans app.js). */
+  .pw { position: relative; }
+  .field-row > .pw { flex: 1 1 180px; min-width: 0; }
+  .pw input { width: 100%; padding-right: 42px; }
+  .pw input::-ms-reveal { display: none; }  /* Edge ajoute son propre œil */
+  .pw button { position: absolute; top: 0; right: 0; height: 100%; width: 40px; padding: 0; border: none;
+               background: none; color: var(--muted); display: grid; place-items: center; }
+  .pw button:hover { color: var(--accent); }
+  .pw .slash { display: none; }
+  .pw button.on .slash { display: inline; }
   .usage-row { font-size: 13px; margin-bottom: 10px; }
   .check-row { display: flex; gap: 8px; align-items: baseline; font-size: 14px; }
   .check-row input { width: auto; }
@@ -705,7 +715,7 @@
       <p class="muted auth-help" id="auth-help" hidden></p>
       <label class="field" id="auth-email"><span>E-mail</span><input name="email" type="email" autocomplete="email" required></label>
       <label class="field" id="auth-password"><span id="auth-password-label">Mot de passe</span>
-        <input name="password" type="password" autocomplete="current-password" required minlength="1">
+        <input name="password" type="password" autocomplete="current-password" aria-labelledby="auth-password-label" required minlength="1">
         <small class="new-password-only" hidden>10 caractères au moins.</small></label>
       <label class="field" id="auth-code" hidden><span>Code de vérification</span>
         <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="40" placeholder="123 456">

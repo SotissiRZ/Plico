@@ -1959,6 +1959,30 @@ async function renderVeille() {
 }
 
 // --- Comptes : connexion, inscription sur invitation, mon compte, invitations ---------
+// Un œil dans chaque champ de mot de passe, pour vérifier sa saisie. Pas dans celui de la clé d'IA.
+function addPasswordEyes(root = document) {
+  root.querySelectorAll('input[type="password"][autocomplete$="-password"]').forEach((input) => {
+    const box = document.createElement("div"), eye = document.createElement("button");
+    box.className = "pw";
+    eye.type = "button";
+    eye.innerHTML = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg>`;
+    eye.addEventListener("click", () => showPassword(box, input.type === "password"));
+    input.replaceWith(box);
+    box.append(input, eye);
+    showPassword(box, false);
+  });
+}
+function showPassword(box, visible) {
+  const eye = $("button", box);
+  $("input", box).type = visible ? "text" : "password";
+  eye.classList.toggle("on", visible);
+  eye.title = visible ? "Masquer le mot de passe" : "Afficher le mot de passe";
+  eye.setAttribute("aria-label", eye.title);
+}
+// Masqués de nouveau à l'envoi, au changement d'écran et à la fermeture de « Mon compte ».
+const hidePasswords = () => document.querySelectorAll(".pw").forEach((box) => showPassword(box, false));
+addPasswordEyes();
+
 let authMode = "login", resetToken = null;
 
 async function showLogin() {
@@ -1980,6 +2004,7 @@ const AUTH_MODES = {
 
 function setAuthMode(mode) {
   authMode = mode;
+  hidePasswords();
   const settings = AUTH_MODES[mode], form = $("#auth-form");
   $("#auth").querySelectorAll("[data-auth]").forEach((b) => b.classList.toggle("on", b.dataset.auth === mode));
   $("#auth-tabs").hidden = !["login", "signup"].includes(mode);
@@ -2016,6 +2041,7 @@ $("#auth-back").addEventListener("click", () => {
 
 $("#auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  hidePasswords();
   const data = Object.fromEntries(new FormData(e.target));
   const requests = {
     login: ["/api/auth/login", {email: data.email, password: data.password, code: data.code || null}],
@@ -2129,6 +2155,7 @@ function renderTwoFactor(me, setup = null) {
         <input name="twofa_password" type="password" autocomplete="current-password" placeholder="Mot de passe">
         <input name="twofa_code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code actuel">
         <button type="button" class="danger" id="twofa-disable">Retirer</button></div>`;
+    addPasswordEyes(body);
     $("#twofa-disable").onclick = async () => {
       const form = $("#account-dialog form");
       try {
@@ -2268,7 +2295,7 @@ $("#email-reminders").addEventListener("change", async (e) => {
 });
 $("#account-close").addEventListener("click", () => $("#account-dialog").close());
 // Double authentification activée depuis la page Administration : on y revient avec le nouvel état.
-$("#account-dialog").addEventListener("close", () => { if (location.hash === "#/admin") render(); });
+$("#account-dialog").addEventListener("close", () => { hidePasswords(); if (location.hash === "#/admin") render(); });
 $("#password-save").addEventListener("click", async () => {
   const form = $("#account-dialog form");
   try {
